@@ -1,5 +1,7 @@
 from fastapi import APIRouter, FastAPI
 
+from app.routers import mandis
+
 router = APIRouter()
 
 
@@ -11,3 +13,4 @@ def health() -> dict[str, str]:
 
 app = FastAPI(title="matiIQ Backend")
 app.include_router(router)
+app.include_router(mandis.router)

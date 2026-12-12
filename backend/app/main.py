@@ -1,6 +1,6 @@
 from fastapi import APIRouter, FastAPI
 
-from app.routers import mandis, pools
+from app.routers import diagnose, mandis, pools
 
 router = APIRouter()
 
@@ -16,3 +16,4 @@ app.add_exception_handler(pools.PoolJoinError, pools.pool_join_error_handler)
 app.include_router(router)
 app.include_router(mandis.router)
 app.include_router(pools.router)
+app.include_router(diagnose.router)

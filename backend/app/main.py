@@ -1,6 +1,6 @@
 from fastapi import APIRouter, FastAPI
 
-from app.routers import chat, diagnose, mandis, pools, soil
+from app.routers import chat, diagnose, mandis, pools, schemes, soil, weather
 
 router = APIRouter()
 
@@ -19,3 +19,5 @@ app.include_router(pools.router)
 app.include_router(diagnose.router)
 app.include_router(soil.router)
 app.include_router(chat.router)
+app.include_router(weather.router)
+app.include_router(schemes.router)

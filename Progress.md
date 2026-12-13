@@ -31,7 +31,7 @@ real AI keys**, because we don't have them.
 | `error` and `message` on every error | Done |
 | Lower rate limits for AI routes | Done. 6 a minute each, 60 for the app as a whole |
 | Time limits, then the next AI provider | Done |
-| pytest on every push | Set up in GitHub Actions. Runs after the first push |
+| pytest on every push | Done, in GitHub Actions |
 | Daily prices from data.gov.in | Built. Needs the key and secrets |
 | Mandis ranked after transport | Done, from a stored distance table |
 | Price forecast field | Not needed: the app's `CropMarket` has none |
@@ -94,7 +94,8 @@ Choices to confirm:
 
 - All 182 backend tests pass.
 - All migrations, the seed and the pool rules pass on a real Postgres engine
-  (PGlite). The GitHub workflows themselves have not run yet.
+  (PGlite), and on Postgres 17 in GitHub Actions. The daily price import has not
+  run yet.
 - The Android app was used against this server on an emulator: prices, live
   weather, alerts, joining a pool, typed chat, schemes and soil.
 - The microphone recording and the leaf photo reached the server in the right

@@ -67,3 +67,38 @@ def test_list_schemes_filters_by_state() -> None:
     assert resp.status_code == 200
     names = [item["name"] for item in resp.json()]
     assert names == ["KALIA", "PM-KISAN"]
+
+
+def test_weather_down_returns_503() -> None:
+    assert TestClient(app).get("/weather").status_code == 503
+
+
+def test_schemes_carry_the_rules_the_app_filters_with(demo_db) -> None:
+    app.dependency_overrides[get_db] = lambda: demo_db
+    by_code = {s["code"]: s for s in TestClient(app).get("/schemes").json()}
+    assert set(by_code) == {"pmKisan", "pmfby", "kcc", "soilHealthCard", "kalia", "oilseedsMission"}
+    assert (by_code["kalia"]["state"], by_code["kalia"]["maxLandHectares"]) == ("odisha", 2)
+    assert by_code["oilseedsMission"]["crops"] == ["groundnut", "mustard"]
+    assert (by_code["pmKisan"]["state"], by_code["pmKisan"]["crops"]) == ("all", [])
+
+
+def test_a_state_cannot_change_the_database_filter(demo_db) -> None:
+    app.dependency_overrides[get_db] = lambda: demo_db
+    resp = TestClient(app).get("/schemes", params={"state": "odisha),or(id.neq.0"})
+    assert resp.status_code == 422
+
+
+def test_weather_by_district_names_the_place(monkeypatch) -> None:
+    asked = []
+
+    async def fake(lat, lon):
+        asked.append((lat, lon))
+        return {"current": {"temperature_2m": 21.0, "weather_code": 0}, "daily": {}}
+
+    monkeypatch.setattr(weather_router, "fetch_open_meteo", fake)
+    client = TestClient(app)
+    assert client.get("/weather?district=Koraput").json()["names"]["hindi"] == "कोरापुट"
+    assert client.get("/weather").json()["names"]["english"] == "Bargarh"
+    assert client.get("/weather?lat=1&lon=2").json()["names"] is None
+    assert asked == [(18.8135, 82.7123), (21.3347, 83.6194), (1.0, 2.0)]
+    assert client.get("/weather?lat=1").status_code == 422

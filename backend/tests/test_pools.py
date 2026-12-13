@@ -1,6 +1,8 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from app.db import get_db
+from app.errors import DatabaseError
 from app.main import app
 from tests.conftest import FakeSupabaseClient
 
@@ -60,7 +62,7 @@ def test_join_pool_caps_to_remaining_and_detects_already_joined() -> None:
     # Joining again fails with alreadyJoined.
     again = client.post("/pools/pool-1/join", json={"quantityKg": 100})
     assert again.status_code == 409
-    assert again.json()["failure"] == "alreadyJoined"
+    assert again.json()["error"] == "alreadyJoined"
 
 
 def test_join_pool_failure_cases() -> None:
@@ -70,15 +72,15 @@ def test_join_pool_failure_cases() -> None:
 
     not_found = client.post("/pools/missing/join", json={"quantityKg": 100})
     assert not_found.status_code == 404
-    assert not_found.json()["failure"] == "notFound"
+    assert not_found.json()["error"] == "notFound"
 
     invalid = client.post("/pools/pool-1/join", json={"quantityKg": 0})
     assert invalid.status_code == 400
-    assert invalid.json()["failure"] == "invalidQuantity"
+    assert invalid.json()["error"] == "invalidQuantity"
 
     full = client.post("/pools/pool-full/join", json={"quantityKg": 100})
     assert full.status_code == 409
-    assert full.json()["failure"] == "full"
+    assert full.json()["error"] == "full"
 
 
 def test_create_pool_and_invalid_quantity() -> None:
@@ -88,7 +90,7 @@ def test_create_pool_and_invalid_quantity() -> None:
 
     bad = client.post("/pools", json={"crop": "wheat", "quantityKg": -5})
     assert bad.status_code == 400
-    assert bad.json()["failure"] == "invalidQuantity"
+    assert bad.json()["error"] == "invalidQuantity"
 
     created = client.post("/pools", json={"crop": "wheat", "quantityKg": 600})
     assert created.status_code == 201
@@ -97,3 +99,78 @@ def test_create_pool_and_invalid_quantity() -> None:
     assert body["targetKg"] == 10000
     assert body["members"][0]["quantityKg"] == 600
     assert body["members"][0]["isYou"] is True
+
+
+ME = "11111111-1111-4111-8111-111111111111"
+NEIGHBOUR = "22222222-2222-4222-8222-222222222222"
+
+
+def _client(db) -> TestClient:
+    app.dependency_overrides[get_db] = lambda: db
+    return TestClient(app)
+
+
+def test_a_farmer_the_database_has_never_seen_can_join_and_create(demo_db) -> None:
+    client = _client(demo_db)
+    pool = next(p for p in client.get("/pools").json() if p["villageNames"]["english"] == "Bheden")
+
+    joined = client.post(f"/pools/{pool['id']}/join", json={"quantityKg": 200}, headers={"X-User-Id": ME})
+    assert joined.status_code == 200
+    created = client.post("/pools", json={"crop": "maize", "quantityKg": 200}, headers={"X-User-Id": ME})
+    assert created.status_code == 201
+    assert [u["id"] for u in demo_db.tables["users"]].count(ME) == 1
+
+
+def test_two_phones_are_two_farmers(demo_db) -> None:
+    client = _client(demo_db)
+    pool_id = next(p["id"] for p in client.get("/pools").json() if p["villageNames"]["english"] == "Bheden")
+    for farmer in (ME, NEIGHBOUR):
+        resp = client.post(f"/pools/{pool_id}/join", json={"quantityKg": 100}, headers={"X-User-Id": farmer})
+        assert resp.status_code == 200
+        assert len([m for m in resp.json()["members"] if m["isYou"]]) == 1
+
+
+def test_user_ids_are_not_shown_to_others(demo_db) -> None:
+    client = _client(demo_db)
+    client.post("/pools", json={"crop": "wheat", "quantityKg": 200}, headers={"X-User-Id": ME})
+    assert ME not in client.get("/pools").text
+
+
+def test_a_user_id_must_be_a_uuid(demo_db) -> None:
+    resp = _client(demo_db).get("/pools", headers={"X-User-Id": "ramesh"})
+    assert resp.status_code == 422
+
+
+def test_pools_match_the_app_model(demo_db) -> None:
+    pools = _client(demo_db).get("/pools").json()
+    sohela = next(p for p in pools if p["villageNames"]["english"] == "Sohela")
+    assert sohela["villageNames"]["hindi"] == "सोहेला"
+    assert (sohela["targetKg"], sohela["offerPaisePerKg"], sohela["mandiPaisePerKg"]) == (8000, 1900, 1820)
+    assert (sohela["buyerCount"], sohela["distanceKm"]) == (2, 12)
+    assert sohela["members"][0]["names"]["english"] == "Pramod Behera"
+    assert next(p for p in pools if p["crop"] == "wheat")["offerPaisePerKg"] is None
+
+
+@pytest.mark.parametrize(("code", "failure"), [("23505", "alreadyJoined"), ("PFULL", "full")])
+def test_a_join_that_loses_a_race_is_refused_cleanly(demo_db, monkeypatch, code, failure) -> None:
+    client = _client(demo_db)
+    pool_id = next(p["id"] for p in client.get("/pools").json() if p["villageNames"]["english"] == "Bheden")
+
+    async def lose(table, payload):
+        raise DatabaseError("lost the race", code=code)
+
+    monkeypatch.setattr(demo_db, "insert", lose)
+    demo_db.tables["users"].append({"id": ME})
+    resp = client.post(f"/pools/{pool_id}/join", json={"quantityKg": 10}, headers={"X-User-Id": ME})
+    assert resp.status_code == 409
+    assert resp.json()["error"] == failure
+
+
+def test_a_pool_id_the_database_cannot_read_is_not_found(demo_db, monkeypatch) -> None:
+    async def invalid(table, params=None):
+        raise DatabaseError("invalid input syntax for type uuid", code="22P02")
+
+    monkeypatch.setattr(demo_db, "select", invalid)
+    resp = _client(demo_db).post("/pools/nope/join", json={"quantityKg": 10})
+    assert resp.status_code == 404
+    assert resp.json()["error"] == "notFound"

@@ -1,13 +1,19 @@
+import json
+import logging
+import re
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
 from config import settings
 
-DEFAULT_SYSTEM_PROMPT = (
-    "You are matiIQ, a concise, practical farming assistant for Indian farmers. "
-    "Give clear, actionable advice on crops, mandi prices, soil, weather, and schemes."
-)
+logger = logging.getLogger(__name__)
+
+GROQ_URL = "https://api.groq.com/openai/v1"
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
+Messages = list[dict[str, Any]]
 
 
 class LLMUnavailableError(Exception):
@@ -20,44 +26,59 @@ class LLMResponse:
     provider: str
 
 
-async def call_groq(
-    messages: list[dict[str, str]],
-    model: str = "llama-3.3-70b-versatile",
-) -> str:
+async def _groq_chat(payload: dict[str, Any], timeout: float) -> str:
     api_key = settings.require("GROQ_API_KEY")
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
+            f"{GROQ_URL}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
-            json={"model": model, "messages": messages},
+            json=payload,
         )
         resp.raise_for_status()
-        data = resp.json()
-    return data["choices"][0]["message"]["content"].strip()
+    return (resp.json()["choices"][0]["message"]["content"] or "").strip()
 
 
-async def call_gemini(
-    messages: list[dict[str, str]],
-    model: str = "gemini-2.0-flash",
-) -> str:
+async def _gemini(payload: dict[str, Any], timeout: float) -> str:
+    # The key goes in a header: in the URL it would end up in request logs.
     api_key = settings.require("GEMINI_API_KEY")
-    prompt_text = "\n".join(f"{m['role']}: {m['content']}" for m in messages)
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
-            url,
-            json={"contents": [{"parts": [{"text": prompt_text}]}]},
+            f"{GEMINI_URL}/{settings.gemini_model}:generateContent",
+            headers={"x-goog-api-key": api_key},
+            json=payload,
         )
         resp.raise_for_status()
-        data = resp.json()
-    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    parts = resp.json()["candidates"][0]["content"]["parts"]
+    return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
 
 
-async def generate_reply(
-    user_text: str,
-    system_prompt: str = DEFAULT_SYSTEM_PROMPT,
-) -> LLMResponse:
-    """Try Groq (Llama) first, falling back to Gemini Flash."""
+async def call_groq(messages: Messages) -> str:
+    payload: dict[str, Any] = {
+        "model": settings.groq_chat_model,
+        "messages": messages,
+        "temperature": 0.2,
+    }
+    if "gpt-oss" in settings.groq_chat_model:
+        # A short spoken answer does not need long reasoning, and the farmer is
+        # waiting for it.
+        payload["reasoning_effort"] = "low"
+    return await _groq_chat(payload, timeout=20.0)
+
+
+async def call_gemini(messages: Messages) -> str:
+    system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+    user = "\n".join(m["content"] for m in messages if m["role"] != "system")
+    return await _gemini(
+        {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": user}]}],
+        },
+        timeout=20.0,
+    )
+
+
+async def generate_reply(user_text: str, system_prompt: str) -> LLMResponse:
+    """Try Groq first, falling back to Gemini Flash."""
     messages = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_text},
@@ -65,11 +86,64 @@ async def generate_reply(
     for name, caller in (("groq", call_groq), ("gemini", call_gemini)):
         try:
             text = await caller(messages)
-            if text:
-                return LLMResponse(text=text, provider=name)
-        except Exception:
+        except Exception as exc:
+            # Only the kind of error: the message can hold the request itself.
+            logger.warning("%s chat failed: %s", name, describe_error(exc))
             continue
+        if text:
+            return LLMResponse(text=text, provider=name)
     raise LLMUnavailableError("All LLM providers failed")
+
+
+async def groq_vision_json(prompt: str, image_b64: str, mime_type: str) -> dict[str, Any]:
+    text = await _groq_chat(
+        {
+            "model": settings.groq_vision_model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": prompt},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{mime_type};base64,{image_b64}"},
+                        },
+                    ],
+                }
+            ],
+            "temperature": 0,
+            "response_format": {"type": "json_object"},
+        },
+        timeout=30.0,
+    )
+    return parse_json(text)
+
+
+async def gemini_vision_json(prompt: str, image_b64: str, mime_type: str) -> dict[str, Any]:
+    text = await _gemini(
+        {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": mime_type, "data": image_b64}},
+                    ],
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json"},
+        },
+        timeout=30.0,
+    )
+    return parse_json(text)
+
+
+def parse_json(text: str) -> dict[str, Any]:
+    """The JSON object in a model's answer, with or without text around it."""
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if not match:
+        raise ValueError("No JSON object in model response")
+    return json.loads(match.group(0))
 
 
 async def transcribe_audio(
@@ -80,17 +154,29 @@ async def transcribe_audio(
 ) -> str:
     """Transcribe voice audio using Groq Whisper."""
     api_key = settings.require("GROQ_API_KEY")
-    data: dict[str, str] = {"model": "whisper-large-v3-turbo"}
-    if language:
+    data: dict[str, str] = {
+        "model": settings.groq_speech_model,
+        # Helps Whisper spell farm words and local places.
+        "prompt": "धान, गेहूं, मक्का, मंडी, क्विंटल, बरगढ़. Paddy, mandi, quintal, Bargarh, KVK."
+        if language == "hi"
+        else "Paddy, wheat, maize, mandi, quintal, Bargarh, Sambalpur, KVK.",
+    }
+    # Whisper does not know Odia and would refuse the request. Without a language
+    # it guesses one.
+    if language and language != "or":
         data["language"] = language
-    files = {"file": (filename, audio_bytes, content_type)}
     async with httpx.AsyncClient(timeout=30.0) as client:
         resp = await client.post(
-            "https://api.groq.com/openai/v1/audio/transcriptions",
+            f"{GROQ_URL}/audio/transcriptions",
             headers={"Authorization": f"Bearer {api_key}"},
             data=data,
-            files=files,
+            files={"file": (filename, audio_bytes, content_type)},
         )
         resp.raise_for_status()
-        payload = resp.json()
-    return str(payload.get("text", "")).strip()
+    return str(resp.json().get("text", "")).strip()
+
+
+def describe_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    return type(exc).__name__

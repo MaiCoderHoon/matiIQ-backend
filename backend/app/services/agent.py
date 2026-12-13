@@ -1,0 +1,556 @@
+"""The farm agent behind the voice chat.
+
+1. Work out what the question is about (price, selling, weather, soil, schemes,
+   a sick crop).
+2. Read the facts for it from the database and the weather service.
+3. Let the language model word an answer from those facts only.
+4. Check the answer: a rupee amount that is not in the facts, or a spray dose,
+   means the model made it up, and the answer is thrown away.
+5. With no usable model answer, say the same facts with fixed sentences.
+
+A farmer may act on what this says, so it must never invent a number.
+"""
+
+import asyncio
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any
+
+from app.db import Database
+from app.districts import District
+from app.services.crops import CROP_NAMES, SEASON_NAMES, CropAdvice, advise_crops
+from app.services.llm import LLMUnavailableError, generate_reply
+from app.services.market import (
+    Crop,
+    CropMarket,
+    load_market,
+    rank_by_net_price,
+    sell_verdict,
+)
+from app.services.weather import fetch_open_meteo
+
+logger = logging.getLogger(__name__)
+
+# The Government of India's free helpline for farmers.
+KISAN_CALL_CENTRE = "1800-180-1551"
+
+_RAIN_DAYS = 3
+_RAIN_MATTERS_MM = 5
+
+# English, Hindi in both scripts, then a few sure words of Odia, Bengali, Telugu
+# and Marathi. A question with none of these still gets every fact.
+_INTENTS: dict[str, tuple[str, ...]] = {
+    # First match wins a tie, so the riskiest subject comes first.
+    "disease": (
+        "disease", "sick", "spot", "spots", "yellow", "leaf", "leaves", "pest", "pests",
+        "insect", "insects", "blast", "blight", "spray", "spraying", "pesticide",
+        "fungicide", "medicine", "dose", "dawa", "dawai", "rog", "keeda", "patta", "patte",
+        "बीमारी", "रोग", "पीले", "पीला", "पत्ते", "पत्ती", "पत्तियां", "धब्ब", "कीट", "कीड",
+        "ब्लास्ट", "झुलसा", "दवा", "छिडक", "स्प्रे",
+        "ରୋଗ", "ପୋକ", "রোগ", "পোকা", "తెగులు", "పురుగు", "फवारणी",
+    ),
+    "sell": (
+        "sell", "selling", "wait", "hold", "store", "bechna", "bechu", "bechun", "beche",
+        "bech", "becho", "बेच", "बिक्री", "रुक", "रोक",
+        "ବିକ୍ରି", "বিক্রি", "అమ్మ", "विकू", "विक्री",
+    ),
+    "price": (
+        "price", "prices", "rate", "rates", "mandi", "market", "bhav", "bhaav", "daam", "dam",
+        "kimat", "भाव", "कीमत", "दाम", "रेट", "मंडी", "मण्डी", "ଦାମ", "দাম", "ధర", "किंमत",
+    ),
+    "weather": (
+        "weather", "rain", "rains", "raining", "temperature", "forecast", "hot", "cold",
+        "mausam", "barish", "baarish", "मौसम", "बारिश", "वर्षा", "तापमान", "गर्मी", "ठंड",
+        "ବର୍ଷା", "ପାଣିପାଗ", "বৃষ্টি", "আবহাওয়া", "వర్షం", "వాతావరణ", "पाऊस", "हवामान",
+    ),
+    "schemes": (
+        "scheme", "schemes", "subsidy", "loan", "insurance", "government", "kisan credit",
+        "yojana", "bima", "karz", "sarkari", "योजना", "सब्सिडी", "लोन", "कर्ज", "बीमा", "सरकार",
+    ),
+    "soil": (
+        "soil", "fertiliser", "fertilizer", "grow", "sow", "sowing", "plant", "mitti", "khad",
+        "मिट्टी", "मिटटी", "खाद", "उर्वरक", "बुवाई", "बोना", "उगा",
+    ),
+}
+
+_NAMED_DISEASES = ("blast", "blight", "brown spot", "ब्लास्ट", "झुलसा", "भूरा धब्बा", "भूरे धब्बे")
+
+_CROPS: dict[Crop, tuple[str, ...]] = {
+    Crop.paddy: ("paddy", "rice", "dhan", "dhaan", "chawal", "धान", "चावल", "ଧାନ", "ধান", "వరి", "भात"),
+    Crop.wheat: ("wheat", "gehu", "gehun", "गेहूं", "गेहू", "ଗହମ", "গম", "గోధుమ", "गहू"),
+    Crop.maize: ("maize", "corn", "makka", "makai", "मक्का", "मकई", "ମକା", "ভুট্টা", "మొక్కజొన్న", "मका"),
+}
+_CROP_NAMES = {
+    Crop.paddy: {"en": "Paddy", "hi": "धान"},
+    Crop.wheat: {"en": "Wheat", "hi": "गेहूं"},
+    Crop.maize: {"en": "Maize", "hi": "मक्का"},
+}
+
+# How the model is told to write each of the app's languages.
+_LANGUAGES = {
+    "en": "simple English",
+    "hi": "simple Hindi, in Devanagari script",
+    "or": "simple Odia, in Odia script",
+    "bn": "simple Bengali, in Bengali script",
+    "te": "simple Telugu, in Telugu script",
+    "mr": "simple Marathi, in Devanagari script",
+}
+# The languages the fixed sentences are written in. The rest fall back to
+# English, as the app does.
+_RULE_LANGUAGES = ("en", "hi")
+
+_SYSTEM_PROMPT = """\
+You are BhoomiIQ, a farming assistant for small farmers in India. Your answer is
+read aloud, so use 2 to 4 short, simple sentences. No lists, no markdown, no emoji.
+
+Reply in {language}.
+
+Use ONLY the facts below. Rules:
+- Never state a price, distance, date, weather value or scheme benefit that is
+  not in the facts. Do not do sums with them. If the facts do not answer the
+  question, say you do not have that information.
+- Advice to sell or hold must match "verdict" in the facts, with its reason.
+  "best_mandis" is ranked by what is left after transport.
+- When asked what to grow, name only crops from "suggested_crops", and tell the
+  farmer to get their soil tested at the KVK before sowing.
+- Never name a pesticide or a dose. For a sick crop, tell the farmer to ask the
+  nearest KVK or the Kisan Call Centre ({helpline}) before spraying. If they do
+  not know the disease yet, tell them to photograph the leaf in Crop Doctor first.
+- If rain is coming, say so when it matters for spraying, harvest or drying.
+- For a question that is not about farming, say you can only help with farming.
+
+FACTS (JSON):
+{facts}
+"""
+
+
+@dataclass
+class AgentReply:
+    text: str
+    # The language [text] is in, which can be English when another was asked for.
+    language: str
+    provider: str
+    # Set when the answer is about selling this crop, so the app can show its
+    # price card under the answer.
+    verdict_crop: Crop | None = None
+
+
+@dataclass
+class Facts:
+    district: District
+    markets: list[CropMarket] = field(default_factory=list)
+    weather: dict[str, Any] | None = None
+    soil: dict[str, Any] | None = None
+    schemes: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def crops(self) -> CropAdvice | None:
+        """What suits this soil in the current season."""
+        if not self.soil:
+            return None
+        return advise_crops(self.soil, today=date.today(), weather=self.weather)
+
+
+def _normalise(text: str) -> str:
+    """Lower case, with the Hindi spellings that differ only in chandrabindu or
+    nukta folded together."""
+    return text.lower().replace("ँ", "ं").replace("़", "")
+
+
+def _count(text: str, keywords: tuple[str, ...]) -> int:
+    words = set(re.findall(r"[a-z]+", text))
+    return sum(
+        # English matches whole words ("rate" is not in "strategy"). Hindi and
+        # phrases match anywhere, so one stem covers its endings.
+        (k in words) if k.isascii() and " " not in k else (_normalise(k) in text)
+        for k in keywords
+    )
+
+
+def detect_intent(question: str) -> str | None:
+    text = _normalise(question)
+    scores = {intent: _count(text, keywords) for intent, keywords in _INTENTS.items()}
+    best = max(scores, key=lambda intent: scores[intent])
+    return best if scores[best] else None
+
+
+def detect_crops(question: str) -> list[Crop]:
+    text = _normalise(question)
+    return [crop for crop, keywords in _CROPS.items() if _count(text, keywords)]
+
+
+def detect_language(text: str) -> str:
+    return "hi" if re.search(r"[ऀ-ॿ]", text) else "en"
+
+
+async def _gather_facts(
+    question: str, intent: str | None, crops: list[Crop], district: District, db: Database | None
+) -> Facts:
+    """Read what the question needs. A source that fails is left out, so a
+    weather outage does not stop a price answer."""
+
+    async def attempt(name: str, work: Any) -> Any:
+        try:
+            return await work
+        except Exception as exc:
+            logger.warning("agent: no %s: %s", name, type(exc).__name__)
+            return None
+
+    async def nothing() -> None:
+        return None
+
+    wants_market = intent in (None, "price", "sell")
+    market_jobs = [
+        attempt(f"{crop.value} prices", load_market(db, crop))
+        for crop in (crops or list(Crop))
+        if db is not None and wants_market
+    ]
+    weather_job = attempt("weather", fetch_open_meteo(district.latitude, district.longitude))
+    soil_job = (
+        attempt(
+            "soil", db.select("soil_profiles", {"district": f"eq.{district.id}", "limit": "1"})
+        )
+        if db is not None and intent in (None, "soil")
+        else nothing()
+    )
+    schemes_job = (
+        attempt("schemes", db.select("schemes", {"order": "name.asc"}))
+        if db is not None and intent in (None, "schemes")
+        else nothing()
+    )
+    weather, soil, schemes, *markets = await asyncio.gather(
+        weather_job, soil_job, schemes_job, *market_jobs
+    )
+    return Facts(
+        district=district,
+        markets=[m for m in markets if m],
+        weather=weather,
+        soil=soil[0] if soil else None,
+        schemes=schemes or [],
+    )
+
+
+def _rain_mm(weather: dict[str, Any] | None) -> float | None:
+    """Rain expected today and the next two days, or None when not known."""
+    days = ((weather or {}).get("daily") or {}).get("precipitation_sum") or []
+    known = [d for d in days[:_RAIN_DAYS] if d is not None]
+    return round(sum(known), 1) if known else None
+
+
+def facts_for_prompt(facts: Facts) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "today": date.today().isoformat(),
+        "district": facts.district.names["english"],
+    }
+    if facts.markets:
+        result["markets"] = []
+        for market in facts.markets:
+            verdict = sell_verdict(market.history)
+            result["markets"].append(
+                {
+                    "crop": market.crop.value,
+                    "price_rupees_per_quintal": market.history[-1],
+                    "at_mandi": market.referenceMandi.names,
+                    "verdict": verdict.model_dump() if verdict else None,
+                    "best_mandis": [
+                        {
+                            "mandi": q.mandi.names,
+                            "price": q.price,
+                            "distance_km": q.mandi.distanceKm,
+                            "left_after_transport": round(q.net_price),
+                        }
+                        for q in rank_by_net_price(market.quotes)[:3]
+                    ],
+                }
+            )
+    if facts.weather:
+        daily = facts.weather.get("daily") or {}
+        result["weather"] = {
+            "now_celsius": (facts.weather.get("current") or {}).get("temperature_2m"),
+            "next_days": [
+                {"date": d, "max_celsius": hi, "min_celsius": lo, "rain_mm": rain}
+                for d, hi, lo, rain in zip(
+                    daily.get("time") or [],
+                    daily.get("temperature_2m_max") or [],
+                    daily.get("temperature_2m_min") or [],
+                    daily.get("precipitation_sum") or [],
+                )
+            ][:_RAIN_DAYS],
+        }
+    if facts.soil:
+        result["soil"] = {
+            k: facts.soil.get(k)
+            for k in (
+                "ph", "organic_carbon_percent", "texture",
+                "nitrogen_kg_ha", "phosphorus_kg_ha", "potassium_kg_ha",
+            )
+        }
+    if advice := facts.crops:
+        result["suggested_crops"] = {
+            "season": SEASON_NAMES[advice.season]["en"],
+            "best_first": [m.crop.value for m in advice.matches],
+            "wait_to_sow_because_of_heavy_rain": bool(
+                advice.forecast and advice.forecast.heavyRainSoon
+            ),
+        }
+    if facts.schemes:
+        result["schemes"] = [
+            {k: s.get(k) for k in ("name", "benefit", "eligibility", "state")}
+            for s in facts.schemes
+        ]
+    return result
+
+
+_NUMBER = r"\d[\d,]*(?:\.\d+)?"
+
+# No \b next to Hindi words: many end in a vowel sign, which Python does not
+# count as part of a word.
+_RUPEES = re.compile(
+    r"(?:₹|\brs\.?|\binr\b|रुपये|रुपए|रु\.?)\s*([\d,]+)|([\d,]+)\s*(?:rupees?\b|/-|रुप|रु|(?:per|a|/)\s*quintal|प्रति\s*क्विंटल)",
+    re.IGNORECASE,
+)
+_DOSE = re.compile(
+    r"\d[\d.]*\s*(?:ml|millilit\w*|lit(?:re|er)s?|gm|grams?|kg|g|मिली|मि\.?ली|लीटर|ग्राम|किलो)\S*"
+    r"\s*(?:(?:per|a|in|for|each|every)\b|/|प्रति|हर|में)",
+    re.IGNORECASE,
+)
+
+
+# An amount of medicine in the app's draft languages. "Millimetre" starts
+# differently in each, so rain is not caught.
+_DRAFT_DOSE = re.compile(
+    r"\d[\d.]*\s*(?:ml\b|g\b|gm\b|मिल[िी](?!मी)|मि\.?ली|लिटर|लीटर|ग्र[ाॅ]म|মিলি(?!মি)|লিটার|গ্রাম"
+    r"|మి\.?\s*లీ|మిల్లీ(?!మీ)|లీటర|గ్రా|ମିଲି(?!ମି)|ମି\.?\s*ଲି|ଲିଟର|ଗ୍ରାମ)",
+    re.IGNORECASE,
+)
+
+
+def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool:
+    """False when [reply] has a rupee amount the facts do not, or a dose.
+
+    The words around a number are only known well for English and Hindi, so in
+    any other language every number has to be in the facts."""
+    if _DOSE.search(reply):
+        return False
+    strict = language not in _RULE_LANGUAGES
+    if strict and _DRAFT_DOSE.search(reply):
+        return False
+    known = {
+        int(n.replace(",", "").split(".")[0])
+        for n in re.findall(_NUMBER, json.dumps(facts, ensure_ascii=False))
+    }
+    for match in _RUPEES.finditer(reply):
+        digits = (match.group(1) or match.group(2)).replace(",", "")
+        # int() also reads Hindi digits.
+        if digits and int(digits) not in known:
+            return False
+    if strict:
+        allowed = {float(n) for n in re.findall(r"\d+", KISAN_CALL_CENTRE)}
+        # Counting, as in "the next 3 days".
+        allowed |= set(range(8))
+        for n in re.findall(_NUMBER, json.dumps(facts)):
+            exact = float(n.replace(",", ""))
+            allowed |= {exact, float(int(exact)), float(round(exact))}
+        for n in re.findall(_NUMBER, reply):
+            if float(n.replace(",", "")) not in allowed:
+                return False
+    return True
+
+
+def _rupees(amount: float) -> str:
+    return f"₹{round(amount):,}"
+
+
+def _name(names: dict[str, str], language: str) -> str:
+    return (names.get("hindi") if language == "hi" else None) or names.get("english") or ""
+
+
+def _market_sentence(market: CropMarket, language: str) -> str:
+    crop = _CROP_NAMES[market.crop][language]
+    price, mandi = _rupees(market.history[-1]), _name(market.referenceMandi.names, language)
+    text = (
+        f"{mandi} मंडी में {crop} का भाव {price} प्रति क्विंटल है।"
+        if language == "hi"
+        else f"{crop} is {price} per quintal at {mandi} mandi."
+    )
+    ranked = rank_by_net_price(market.quotes)
+    if not ranked:
+        return text
+    best = ranked[0]
+    place, net, km = _name(best.mandi.names, language), _rupees(best.net_price), best.mandi.distanceKm
+    return text + (
+        f" ढुलाई का खर्च निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा: {net} प्रति क्विंटल, {km} किमी दूर।"
+        if language == "hi"
+        else f" After transport you keep the most at {place}: {net} per quintal, {km} km away."
+    )
+
+
+_VERDICTS = {
+    "rising": {
+        "en": "The price has been rising this week, so you can wait a few days if you can store it safely.",
+        "hi": "इस हफ़्ते भाव बढ़ रहा है, इसलिए सुरक्षित रख सकें तो कुछ दिन रुक सकते हैं।",
+    },
+    "steady": {
+        "en": "The price is steady this week, so this is a good time to sell.",
+        "hi": "इस हफ़्ते भाव स्थिर है, इसलिए अभी बेचना ठीक है।",
+    },
+    "falling": {
+        "en": "The price is falling, so it is better to sell now.",
+        "hi": "भाव गिर रहा है, इसलिए अभी बेचना बेहतर है।",
+    },
+}
+_FIXED = {
+    "named_disease": {
+        "en": "Ask your nearest KVK which medicine to use and how much, before you spray. Or call the "
+        f"Kisan Call Centre free on {KISAN_CALL_CENTRE}. Spray only in the evening or early morning, "
+        "and not before rain.",
+        "hi": "छिड़काव से पहले नज़दीकी KVK से पूछें कि कौन सी दवा और कितनी डालनी है। "
+        f"या किसान कॉल सेंटर पर मुफ़्त फ़ोन करें: {KISAN_CALL_CENTRE}। "
+        "छिड़काव शाम को या सुबह जल्दी करें, बारिश से पहले नहीं।",
+    },
+    "disease": {
+        "en": "Take a clear photo of the sick leaf in Crop Doctor. Do not spray until your nearest "
+        f"KVK confirms the problem. You can also call the Kisan Call Centre free on {KISAN_CALL_CENTRE}.",
+        "hi": "फसल डॉक्टर में बीमार पत्ते की साफ़ फ़ोटो लें। जब तक नज़दीकी KVK पुष्टि न करे, छिड़काव न करें। "
+        f"किसान कॉल सेंटर पर मुफ़्त फ़ोन भी कर सकते हैं: {KISAN_CALL_CENTRE}।",
+    },
+    "no_prices": {
+        "en": "I do not have today's prices for that right now. Please ask again in a while.",
+        "hi": "अभी मेरे पास इसका आज का भाव नहीं है। कृपया थोड़ी देर बाद पूछें।",
+    },
+    "no_weather": {
+        "en": "I could not get the weather just now. Please ask again in a while.",
+        "hi": "अभी मौसम की जानकारी नहीं मिल पाई। कृपया थोड़ी देर बाद पूछें।",
+    },
+    "rain": {
+        "en": " Put off spraying and keep your harvest covered.",
+        "hi": " छिड़काव टाल दें और कटी फसल ढककर रखें।",
+    },
+    "help": {
+        "en": "I can help with mandi prices, when to sell, the weather, your soil, government schemes "
+        "and crop problems. Try asking: what is the price of paddy today?",
+        "hi": "मैं मंडी भाव, कब बेचें, मौसम, मिट्टी, सरकारी योजनाओं और फसल की बीमारी में मदद कर सकता हूं। "
+        "पूछकर देखें: आज धान का भाव क्या है?",
+    },
+}
+_TEXTURES = {"sandy": "बलुई", "loam": "दोमट", "clay": "चिकनी"}
+
+
+def _weather_sentence(facts: Facts, language: str) -> str:
+    daily = (facts.weather or {}).get("daily") or {}
+    highs = [h for h in (daily.get("temperature_2m_max") or [])[:_RAIN_DAYS] if h is not None]
+    rain = _rain_mm(facts.weather)
+    if not highs or rain is None:
+        return _FIXED["no_weather"][language]
+    place, high = _name(facts.district.names, language), round(max(highs))
+    text = (
+        f"{place} में अगले तीन दिन तापमान {high}°C तक रहेगा और लगभग {rain:g} मिमी बारिश हो सकती है।"
+        if language == "hi"
+        else f"In {place} the next three days reach {high}°C, with about {rain:g} mm of rain."
+    )
+    return text + (_FIXED["rain"][language] if rain >= _RAIN_MATTERS_MM else "")
+
+
+def rule_answer(question: str, intent: str | None, facts: Facts, language: str) -> str:
+    """The facts in fixed sentences, for when no model answer can be used."""
+    if intent == "disease":
+        # A farmer who comes from Crop Doctor already has the name, and must
+        # not be sent back there.
+        named = _count(_normalise(question), _NAMED_DISEASES)
+        return _FIXED["named_disease" if named else "disease"][language]
+    if intent in ("price", "sell"):
+        if not facts.markets:
+            return _FIXED["no_prices"][language]
+        sentences = []
+        for market in facts.markets:
+            verdict = sell_verdict(market.history)
+            if intent == "sell" and verdict and len(facts.markets) == 1:
+                sentences.append(_VERDICTS[verdict.reason][language])
+            sentences.append(_market_sentence(market, language))
+        rain = _rain_mm(facts.weather)
+        if intent == "sell" and rain is not None and rain >= _RAIN_MATTERS_MM:
+            sentences.append(_weather_sentence(facts, language))
+        return " ".join(sentences)
+    if intent == "weather":
+        return _weather_sentence(facts, language)
+    if intent == "soil" and facts.soil:
+        place, ph, texture = (
+            _name(facts.district.names, language),
+            facts.soil.get("ph"),
+            str(facts.soil.get("texture")),
+        )
+        advice = facts.crops
+        names = ", ".join(CROP_NAMES[m.crop][language] for m in advice.matches)
+        season = SEASON_NAMES[advice.season][language]
+        wait = advice.forecast is not None and advice.forecast.heavyRainSoon
+        if language == "hi":
+            return (
+                f"{place} की मिट्टी आमतौर पर {_TEXTURES.get(texture, texture)} है और उसका pH {ph} है। "
+                + (
+                    f"{season} के मौसम में इसके लिए सही फसलें: {names}। "
+                    if names
+                    else "सही फसलें मिट्टी और फसल सलाहकार में देखें। "
+                )
+                + ("अगले तीन दिन भारी बारिश हो सकती है, इसलिए अभी बुवाई न करें। " if wait else "")
+                + "बोने से पहले KVK में मिट्टी की जांच करा लें।"
+            )
+        return (
+            f"Soil in {place} is mostly {texture} with a pH of {ph}. "
+            + (
+                f"Crops that suit it this {season} season: {names}. "
+                if names
+                else "Open Soil Advisor for the crops that suit it. "
+            )
+            + ("Heavy rain is likely in the next three days, so wait before sowing. " if wait else "")
+            + "Get your own soil tested at your KVK before you sow."
+        )
+    if intent == "schemes" and facts.schemes:
+        names = ", ".join(str(s["name"]) for s in facts.schemes)
+        if language == "hi":
+            return (
+                f"इन योजनाओं के बारे में देखें: {names}। आप किसके पात्र हैं, यह सरकारी योजनाएं में देखें "
+                "और नज़दीकी कॉमन सर्विस सेंटर पर पुष्टि करें।"
+            )
+        return (
+            f"Schemes to look at: {names}. Open Govt Schemes to see which ones fit you, and confirm "
+            "at your nearest Common Service Centre."
+        )
+    return _FIXED["help"][language]
+
+
+async def answer(
+    question: str, *, language: str, district: District, db: Database | None
+) -> AgentReply:
+    """Answer [question] in [language], one of _LANGUAGES."""
+    intent = detect_intent(question)
+    crops = detect_crops(question)
+    facts = await _gather_facts(question, intent, crops, district, db)
+    prompt_facts = facts_for_prompt(facts)
+    verdict_crop = (
+        facts.markets[0].crop
+        if intent in ("price", "sell") and len(crops) == 1 and facts.markets
+        else None
+    )
+
+    try:
+        reply = await generate_reply(
+            question,
+            system_prompt=_SYSTEM_PROMPT.format(
+                language=_LANGUAGES[language],
+                helpline=KISAN_CALL_CENTRE,
+                facts=json.dumps(prompt_facts, ensure_ascii=False),
+            ),
+        )
+        if is_grounded(reply.text, prompt_facts, language):
+            return AgentReply(reply.text, language, reply.provider, verdict_crop)
+        logger.warning("agent: dropped a %s answer that was not in the facts", reply.provider)
+    except LLMUnavailableError:
+        pass
+    if language not in _RULE_LANGUAGES:
+        language = "en"
+    return AgentReply(
+        rule_answer(question, intent, facts, language), language, "rules", verdict_crop
+    )

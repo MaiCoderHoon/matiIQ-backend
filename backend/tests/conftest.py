@@ -30,6 +30,7 @@ def _reset_app_state(monkeypatch):
     for name in ("supabase_url", "supabase_key", "groq_api_key", "gemini_api_key"):
         monkeypatch.setattr(settings, name, None)
     monkeypatch.setattr(settings, "demo_data", False)
+    monkeypatch.setattr(settings, "whatsapp_calling_enabled", "")
     weather_service._cache.clear()
 
     _reset_limits()

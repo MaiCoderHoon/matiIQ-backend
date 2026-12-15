@@ -11,9 +11,9 @@ router = APIRouter()
 
 
 @router.get("/health")
-def health() -> dict[str, str]:
-    """Liveness check endpoint."""
-    return {"status": "ok"}
+def health() -> dict[str, str | bool]:
+    """Liveness check. The app reads whatsapp_calling to show its call button."""
+    return {"status": "ok", "whatsapp_calling": settings.whatsapp_calling}
 
 
 @router.get("/status")

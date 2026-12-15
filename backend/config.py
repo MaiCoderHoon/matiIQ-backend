@@ -36,6 +36,15 @@ class Settings(BaseSettings):
     # data.gov.in key, used only by scripts/import_prices.py.
     data_gov_api_key: str | None = None
 
+    # Read as text, not a bool, so a stray value means off instead of an error
+    # at start-up. Use whatsapp_calling to read it.
+    whatsapp_calling_enabled: str = ""
+
+    @property
+    def whatsapp_calling(self) -> bool:
+        """True only when WHATSAPP_CALLING_ENABLED is "true" or "1", any case."""
+        return self.whatsapp_calling_enabled.strip().lower() in ("true", "1")
+
     def require(self, name: str) -> str:
         """Return a required setting value or raise if missing/empty."""
         value = getattr(self, name.lower(), None)

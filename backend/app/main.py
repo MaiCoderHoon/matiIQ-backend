@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.db import data_source
 from app.errors import add_error_handlers
 from app.rate_limit import RateLimiter, RateLimitMiddleware
-from app.routers import alerts, chat, diagnose, mandis, pools, schemes, soil, weather
+from app.routers import alerts, chat, diagnose, mandis, pools, schemes, soil, weather, whatsapp
 from config import settings
 
 router = APIRouter()
@@ -45,5 +45,5 @@ app.add_middleware(
 app.add_exception_handler(pools.PoolJoinError, pools.pool_join_error_handler)
 add_error_handlers(app)
 app.include_router(router)
-for feature in (mandis, pools, diagnose, soil, chat, weather, schemes, alerts):
+for feature in (mandis, pools, diagnose, soil, chat, weather, schemes, alerts, whatsapp):
     app.include_router(feature.router)

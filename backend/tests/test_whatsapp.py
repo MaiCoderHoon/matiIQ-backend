@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import itertools
 import json
 
 import httpx
@@ -7,12 +8,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.routers import whatsapp as whatsapp_router
+from app.routers.whatsapp import SeenMessages
 from app.services import agent
 from config import settings
 
 SECRET = "app-secret"
 VERIFY = "verify-me"
 SENDER = "919876543210"
+_ids = itertools.count(1)
 GRAPH_URL = "https://graph.facebook.com/v23.0/1055/messages"
 
 
@@ -27,6 +31,29 @@ def whatsapp_settings(monkeypatch) -> None:
     monkeypatch.setattr(settings, "whatsapp_app_secret", SECRET)
     monkeypatch.setattr(settings, "whatsapp_access_token", "graph-token")
     monkeypatch.setattr(settings, "whatsapp_phone_number_id", "1055")
+
+
+class Clock:
+    """A clock the test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture(autouse=True)
+def fresh_seen_messages(monkeypatch, clock) -> SeenMessages:
+    """Each test starts with no message seen, on a clock it controls."""
+    seen = SeenMessages(clock=clock)
+    monkeypatch.setattr(whatsapp_router, "seen_messages", seen)
+    return seen
 
 
 @pytest.fixture
@@ -57,7 +84,7 @@ def graph(monkeypatch) -> list[httpx.Request]:
 
 def _message(kind: str = "text", **fields) -> dict:
     body = {"text": {"body": "paddy price?"}} if kind == "text" else {}
-    return {"from": SENDER, "id": "wamid.in", "type": kind, **body, **fields}
+    return {"from": SENDER, "id": f"wamid.{next(_ids)}", "type": kind, **body, **fields}
 
 
 def _webhook(*messages: dict) -> dict:
@@ -250,3 +277,109 @@ def test_calls_with_no_text_message_are_acknowledged_and_ignored(client, asked, 
 def test_a_signed_body_that_is_not_json_is_acknowledged(client, asked, graph) -> None:
     assert _post(client, b"not json").status_code == 200
     assert asked == [] and graph == []
+
+
+# Retries from Meta ---------------------------------------------------------
+
+
+def test_a_retried_message_is_answered_once(client, asked, graph) -> None:
+    payload = _webhook(_message(id="wamid.retry"))
+    assert _post(client, payload).status_code == 200
+    resp = _post(client, payload)
+    assert resp.status_code == 200
+    assert len(asked) == 1 and len(graph) == 1
+
+
+def test_the_same_id_twice_in_one_call_is_answered_once(client, asked, graph) -> None:
+    _post(client, _webhook(_message(id="wamid.twin"), _message(id="wamid.twin")))
+    assert len(asked) == 1 and len(graph) == 1
+
+
+def test_different_ids_are_each_answered(client, asked, graph) -> None:
+    _post(client, _webhook(_message(id="wamid.a")))
+    _post(client, _webhook(_message(id="wamid.b")))
+    assert len(asked) == 2 and len(graph) == 2
+
+
+def test_a_retry_with_a_new_message_answers_only_the_new_one(client, asked, graph) -> None:
+    _post(client, _webhook(_message(id="wamid.a")))
+    new = _message(id="wamid.b", text={"body": "weather?"})
+    _post(client, _webhook(_message(id="wamid.a"), new))
+    assert asked == ["paddy price?", "weather?"] and len(graph) == 2
+
+
+def test_a_message_without_an_id_is_never_taken_for_a_repeat(client, asked, graph) -> None:
+    payload = _webhook({"from": SENDER, "type": "text", "text": {"body": "paddy price?"}})
+    _post(client, payload)
+    _post(client, payload)
+    assert len(asked) == 2 and len(graph) == 2
+
+
+def test_a_repeat_is_not_answered_when_the_first_send_failed(client, asked, monkeypatch) -> None:
+    async def refuse(self, request, **kwargs):
+        return httpx.Response(500)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", refuse)
+    payload = _webhook(_message(id="wamid.once"))
+    _post(client, payload)
+    _post(client, payload)
+    assert len(asked) == 1
+
+
+def test_a_message_is_answered_again_after_its_id_expires(client, asked, graph, clock) -> None:
+    payload = _webhook(_message(id="wamid.old"))
+    _post(client, payload)
+    clock.now += whatsapp_router.SEEN_TTL_SECONDS + 1
+    _post(client, payload)
+    assert len(asked) == 2 and len(graph) == 2
+
+
+def test_the_real_limits_are_a_thousand_ids_for_an_hour() -> None:
+    assert (whatsapp_router.SEEN_MAX_IDS, whatsapp_router.SEEN_TTL_SECONDS) == (1000, 3600)
+    assert (whatsapp_router.seen_messages.max_ids, whatsapp_router.seen_messages.ttl_seconds) == (
+        1000,
+        3600,
+    )
+
+
+def test_seen_messages_tells_a_first_sight_from_a_repeat(clock) -> None:
+    seen = SeenMessages(clock=clock)
+    assert seen.add("a") is True
+    assert seen.add("a") is False
+    assert seen.add("b") is True
+
+
+def test_seen_messages_forgets_an_id_after_the_ttl(clock) -> None:
+    seen = SeenMessages(ttl_seconds=60, clock=clock)
+    seen.add("a")
+    clock.now += 59
+    assert seen.add("a") is False
+    clock.now += 2  # 61 seconds since the first sight: a repeat does not extend it
+    assert seen.add("a") is True
+
+
+def test_seen_messages_drops_the_oldest_id_at_the_cap(clock) -> None:
+    seen = SeenMessages(max_ids=3, clock=clock)
+    for index, message_id in enumerate(["a", "b", "c"]):
+        clock.now += index
+        seen.add(message_id)
+    assert seen.add("d") is True  # "a" is dropped to make room
+    assert len(seen._expires) == 3
+    assert seen.add("b") is False and seen.add("c") is False and seen.add("d") is False
+    assert seen.add("a") is True  # forgotten, so it counts as new again
+
+
+def test_seen_messages_never_holds_more_than_the_cap(clock) -> None:
+    seen = SeenMessages(max_ids=50, clock=clock)
+    for index in range(500):
+        seen.add(f"id{index}")
+    assert len(seen._expires) == 50
+
+
+def test_seen_messages_clears_expired_ids_before_applying_the_cap(clock) -> None:
+    seen = SeenMessages(max_ids=2, ttl_seconds=10, clock=clock)
+    seen.add("a")
+    seen.add("b")
+    clock.now += 11
+    assert seen.add("c") is True
+    assert list(seen._expires) == ["c"]  # "a" and "b" expired, so nothing was evicted early

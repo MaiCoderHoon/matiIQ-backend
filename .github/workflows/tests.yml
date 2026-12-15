@@ -1,0 +1,50 @@
+name: tests
+
+on:
+  push:
+  # A push to a fork does not run here, its pull request does.
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply the migrations, the seed twice and the real soil values
+        run: |
+          for file in supabase/migrations/*.sql supabase/seed.sql supabase/seed.sql supabase/soilgrids.sql; do
+            psql -v ON_ERROR_STOP=1 -q -f "$file"
+          done
+      - name: Check the pool rules
+        run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/pool_rules.sql

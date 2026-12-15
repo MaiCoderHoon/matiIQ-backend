@@ -6,7 +6,15 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Environment
+# Environment: every kind of .env file, anywhere. Only the example is shared.
 .env
 .env.*
+*.env
+*.env.*
+.envrc
 !.env.example
+
+# Planning notes stay out of every commit.
+DESIGN.md
+TODOS.md
+docs/

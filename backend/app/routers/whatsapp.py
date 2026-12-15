@@ -9,8 +9,9 @@ import hashlib
 import hmac
 import json
 import logging
-from collections.abc import Iterator
-from typing import Any
+import time
+from collections.abc import Callable, Iterator
+from typing import Any, NamedTuple
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
@@ -30,7 +31,54 @@ GRAPH_URL = "https://graph.facebook.com"
 MAX_QUESTION_CHARS = 1000
 MAX_REPLY_CHARS = 4096
 
-Incoming = tuple[str, str]  # (sender's WhatsApp number, text)
+# How many message ids are remembered, and for how long. Meta retries a call it
+# got no 200 for within minutes, so an hour is plenty.
+SEEN_MAX_IDS = 1000
+SEEN_TTL_SECONDS = 3600
+
+
+class Incoming(NamedTuple):
+    id: str | None  # Meta's message id. Every real message has one.
+    sender: str  # the sender's WhatsApp number
+    text: str
+
+
+class SeenMessages:
+    """The ids of the messages already taken, so a retry from Meta is answered
+    once. Held in memory: it starts empty again when the server restarts."""
+
+    def __init__(
+        self,
+        max_ids: int = SEEN_MAX_IDS,
+        ttl_seconds: float = SEEN_TTL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.max_ids = max_ids
+        self.ttl_seconds = ttl_seconds
+        self._clock = clock
+        # id -> when it is forgotten. Added in time order, so the oldest is first.
+        self._expires: dict[str, float] = {}
+
+    def reset(self) -> None:
+        self._expires.clear()
+
+    def add(self, message_id: str) -> bool:
+        """True the first time an id is seen, False for a repeat."""
+        now = self._clock()
+        while self._expires:
+            oldest = next(iter(self._expires))
+            if self._expires[oldest] > now:
+                break
+            del self._expires[oldest]
+        if message_id in self._expires:
+            return False
+        if len(self._expires) >= self.max_ids:
+            del self._expires[next(iter(self._expires))]
+        self._expires[message_id] = now + self.ttl_seconds
+        return True
+
+
+seen_messages = SeenMessages()
 
 
 def _signature_ok(raw_body: bytes, header: str | None) -> bool:
@@ -61,8 +109,15 @@ def _text_messages(payload: Any) -> list[Incoming]:
                 text = message.get("text")
                 body = text.get("body") if isinstance(text, dict) else None
                 sender = message.get("from")
+                message_id = message.get("id")
                 if message.get("type") == "text" and isinstance(body, str) and body.strip() and sender:
-                    found.append((str(sender), body.strip()))
+                    found.append(
+                        Incoming(
+                            id=message_id if isinstance(message_id, str) and message_id else None,
+                            sender=str(sender),
+                            text=body.strip(),
+                        )
+                    )
     return found
 
 
@@ -93,11 +148,11 @@ async def _send_text(to: str, body: str) -> None:
 
 
 async def _answer_all(messages: list[Incoming], db: Database | None) -> None:
-    for sender, text in messages:
+    for message in messages:
         try:
             # The same path the app's text chat takes, so the answers match.
-            answer = await text_chat(ChatIn(text=text[:MAX_QUESTION_CHARS]), db)
-            await _send_text(sender, answer.reply)
+            answer = await text_chat(ChatIn(text=message.text[:MAX_QUESTION_CHARS]), db)
+            await _send_text(message.sender, answer.reply)
         except Exception as exc:  # one bad message must not stop the rest
             logger.warning("whatsapp message not answered: %s", describe_error(exc))
 
@@ -135,7 +190,8 @@ async def receive_webhook(
         payload = json.loads(raw_body)
     except ValueError:
         return {"status": "ignored"}  # a 200, so Meta does not send it again
-    messages = _text_messages(payload)
+    # A retry carries ids already taken. Drop those here, before the agent.
+    messages = [m for m in _text_messages(payload) if m.id is None or seen_messages.add(m.id)]
     if messages:
         background.add_task(_answer_all, messages, db)
     return {"status": "ok"}

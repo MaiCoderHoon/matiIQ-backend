@@ -31,6 +31,13 @@ def _reset_app_state(monkeypatch):
         monkeypatch.setattr(settings, name, None)
     monkeypatch.setattr(settings, "demo_data", False)
     monkeypatch.setattr(settings, "whatsapp_calling_enabled", "")
+    for name in (
+        "whatsapp_verify_token",
+        "whatsapp_app_secret",
+        "whatsapp_access_token",
+        "whatsapp_phone_number_id",
+    ):
+        monkeypatch.setattr(settings, name, None)
     weather_service._cache.clear()
 
     _reset_limits()

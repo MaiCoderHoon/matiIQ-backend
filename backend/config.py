@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     # at start-up. Use whatsapp_calling to read it.
     whatsapp_calling_enabled: str = ""
 
+    # WhatsApp Cloud API, for the text bot at /whatsapp/webhook.
+    whatsapp_verify_token: str | None = None
+    whatsapp_app_secret: str | None = None
+    whatsapp_access_token: str | None = None
+    whatsapp_phone_number_id: str | None = None
+    whatsapp_graph_version: str = "v23.0"
+
     @property
     def whatsapp_calling(self) -> bool:
         """True only when WHATSAPP_CALLING_ENABLED is "true" or "1", any case."""

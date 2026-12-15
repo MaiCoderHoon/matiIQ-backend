@@ -49,6 +49,8 @@ own address instead.
 | `GET /alerts?district=` | Rain, heat and price warnings in English and Hindi | |
 | `POST /chat/text` | Answer a typed question | works without AI keys |
 | `POST /chat/voice` | Transcribe a spoken question, then answer it | `GROQ_API_KEY` |
+| `GET /whatsapp/webhook` | Meta's check when the webhook is registered | `WHATSAPP_VERIFY_TOKEN` |
+| `POST /whatsapp/webhook` | Answer a WhatsApp text message like `/chat/text`; other message types are ignored for now | `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` |
 | `POST /diagnose` | Check a photo of a rice leaf | `GEMINI_API_KEY` or `GROQ_API_KEY` |
 
 The app sends a random id per phone as `X-User-Id`. It marks which pool member

@@ -516,6 +516,19 @@ def test_a_hindi_fertilizer_amount_from_the_guidance_is_kept() -> None:
     assert not agent.is_grounded("Use 57 kg urea per acre.", {}, "en")
 
 
+def test_every_guidance_text_has_a_hindi_version() -> None:
+    from app.services.guidance import GUIDANCE
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in ("when_to_apply", "advice", "act_when", "without_spraying"):
+                    assert node.get(f"{key}_hindi"), key
+                walk(value)
+
+    walk(GUIDANCE)
+
+
 # Replies a reviewer found reaching the farmer. Each must be dropped.
 @pytest.mark.parametrize(
     ("question", "model_reply", "dropped"),

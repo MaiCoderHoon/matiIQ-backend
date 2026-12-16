@@ -384,10 +384,30 @@ def _nearest(
     return [key for distance, key in hits if distance == hits[0][0]]
 
 
+def _named_before(patterns: dict[Any, re.Pattern[str]], text: str, before: int) -> list[Any]:
+    """The keys whose words come last in text[:before], so a later sentence
+    such as "Give 57 kg per acre" can lean on "Use urea." before it."""
+    hits = [
+        (found.end(), key)
+        for key, pattern in patterns.items()
+        for found in pattern.finditer(text, 0, before)
+    ]
+    last = max((end for end, _ in hits), default=None)
+    return [key for end, key in hits if end == last]
+
+
+def _rounded(amount: int) -> set[int]:
+    """The amount and the way people round it, so "about 55 kg" or "about 60 kg"
+    for 57 kg is kept too."""
+    return {amount, int(amount / 5 + 0.5) * 5, int(amount / 10 + 0.5) * 10}
+
+
 def _kg_amounts_are_guided(reply: str, guidance: dict[str, Any]) -> bool:
     """True when every amount in kilograms is the guidance figure for the
     fertilizer and crop it is said with, such as 57 kg of urea per acre for
-    paddy. A number that is in the guidance for something else is not enough."""
+    paddy. A number that is in the guidance for something else is not enough.
+    The fertilizer and crop are looked for in the same sentence first, then in
+    the sentences before it."""
     fertilizer = {
         crop: guide["fertilizer"] for crop, guide in guidance.items() if "fertilizer" in guide
     }
@@ -404,16 +424,20 @@ def _kg_amounts_are_guided(reply: str, guidance: dict[str, Any]) -> bool:
         first = max(e for e in ends if e <= match.start())
         last = min(e for e in ends if e >= match.end())
         sentence, start, end = reply[first:last], match.start() - first, match.end() - first
-        named = _nearest(products, sentence, start, end)
+        named = _nearest(products, sentence, start, end) or _named_before(
+            products, reply, first
+        )
         if not named:
             return False
         # With more than one crop in the guidance, the crop named nearest in
-        # the sentence counts, then any crop named in the reply.
+        # the sentence counts, then the one named last before it, then any
+        # crop named in the reply.
         crops = list(fertilizer)
         if len(crops) > 1:
             words = {crop: _CROP_WORDS[crop] for crop in crops if crop in _CROP_WORDS}
             crops = (
                 _nearest(words, sentence, start, end)
+                or _named_before(words, reply, first)
                 or [crop for crop, pattern in words.items() if pattern.search(reply)]
                 or crops
             )
@@ -428,9 +452,11 @@ def _kg_amounts_are_guided(reply: str, guidance: dict[str, Any]) -> bool:
             for i in named:
                 _, acre_key, hectare_index = _FERTILIZERS[i]
                 if per_hectare and hectare_index is not None:
-                    allowed.add(fertilizer[crop]["n_p2o5_k2o_kg_per_hectare"][hectare_index])
+                    allowed |= _rounded(
+                        fertilizer[crop]["n_p2o5_k2o_kg_per_hectare"][hectare_index]
+                    )
                 elif not per_hectare and acre_key:
-                    allowed.add(fertilizer[crop][acre_key])
+                    allowed |= _rounded(fertilizer[crop][acre_key])
         if int(match.group(1).replace(",", "")) not in allowed:
             return False
     return True

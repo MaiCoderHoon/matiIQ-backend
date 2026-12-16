@@ -368,3 +368,58 @@ def test_a_slow_groq_is_given_up_for_gemini(client, monkeypatch) -> None:
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
     assert _ask(client, "Will it rain?")["provider"] == "gemini"
     assert len(limits) == 2 and all(limits)
+
+
+# Fertilizer, water and pest guidance -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("question", "intent"),
+    [
+        ("How much urea for paddy?", "soil"),
+        ("धान में कितना यूरिया डालें?", "soil"),
+        ("How much water should stand in my paddy field?", "water"),
+        ("गेहूं में पहली सिंचाई कब करें?", "water"),
+        ("Stem borer in my paddy, what to do?", "disease"),
+    ],
+)
+def test_guidance_questions_are_understood(question, intent) -> None:
+    assert agent.detect_intent(question) == intent
+
+
+def test_a_fertilizer_question_gets_the_guidance(client, monkeypatch) -> None:
+    seen = _model(monkeypatch, groq="Give about 57 kg urea per acre, in parts.")
+    reply = _ask(client, "How much urea for paddy?")
+    assert reply["reply"] == "Give about 57 kg urea per acre, in parts."
+    system = seen[0][0]["content"]
+    assert '"urea_kg_per_acre": 57' in system and "wheat" not in system.split('"guidance"')[1]
+
+
+def test_a_fertilizer_amount_not_in_the_guidance_is_dropped(client, monkeypatch) -> None:
+    _model(monkeypatch, groq="Give 90 kg urea per acre.")
+    assert "90 kg" not in _ask(client, "How much urea for paddy?")["reply"]
+
+
+def test_a_spray_dose_is_still_dropped(client, monkeypatch) -> None:
+    _model(monkeypatch, groq="Spray 2 ml per litre of water for stem borer.")
+    assert "ml" not in _ask(client, "Stem borer in my paddy, what to do?")["reply"]
+
+
+def test_the_guidance_per_acre_amounts_match_the_hectare_dose() -> None:
+    from app.services.guidance import GUIDANCE
+
+    for crop, guide in GUIDANCE.items():
+        f = guide["fertilizer"]
+        n, p, k = (x * 0.4047 for x in f["n_p2o5_k2o_kg_per_hectare"])
+        assert abs(f["dap_kg_per_acre"] * 0.46 - p) < 0.5, crop
+        assert abs(f["mop_kg_per_acre"] * 0.60 - k) < 0.5, crop
+        assert abs(f["urea_kg_per_acre"] * 0.46 + f["dap_kg_per_acre"] * 0.18 - n) < 0.5, crop
+
+
+def test_a_hindi_fertilizer_amount_from_the_guidance_is_kept() -> None:
+    from app.services.guidance import guidance_for
+
+    facts = {"guidance": guidance_for([Crop.paddy])}
+    assert agent.is_grounded("प्रति एकड़ 57 किलो यूरिया डालें।", facts, "hi")
+    assert not agent.is_grounded("प्रति एकड़ 75 किलो यूरिया डालें।", facts, "hi")
+    assert not agent.is_grounded("Use 57 kg urea per acre.", {}, "en")

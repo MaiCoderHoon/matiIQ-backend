@@ -22,6 +22,7 @@ from typing import Any
 from app.db import Database
 from app.districts import District
 from app.services.crops import CROP_NAMES, SEASON_NAMES, CropAdvice, advise_crops
+from app.services.guidance import guidance_for
 from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
     Crop,
@@ -50,6 +51,7 @@ _INTENTS: dict[str, tuple[str, ...]] = {
         "fungicide", "medicine", "dose", "dawa", "dawai", "rog", "keeda", "patta", "patte",
         "बीमारी", "रोग", "पीले", "पीला", "पत्ते", "पत्ती", "पत्तियां", "धब्ब", "कीट", "कीड",
         "ब्लास्ट", "झुलसा", "दवा", "छिडक", "स्प्रे",
+        "borer", "hopper", "planthopper", "bph", "तना छेदक", "भूरा फुदका", "फुदका",
         "ରୋଗ", "ପୋକ", "রোগ", "পোকা", "తెగులు", "పురుగు", "फवारणी",
     ),
     "sell": (
@@ -66,13 +68,18 @@ _INTENTS: dict[str, tuple[str, ...]] = {
         "mausam", "barish", "baarish", "मौसम", "बारिश", "वर्षा", "तापमान", "गर्मी", "ठंड",
         "ବର୍ଷା", "ପାଣିପାଗ", "বৃষ্টি", "আবহাওয়া", "వర్షం", "వాతావరణ", "पाऊस", "हवामान",
     ),
+    "water": (
+        "water", "irrigation", "irrigate", "irrigating", "flood", "sinchai", "paani", "pani",
+        "पानी", "सिंचाई", "ପାଣି", "জল", "సాగునీ", "पाणी",
+    ),
     "schemes": (
         "scheme", "schemes", "subsidy", "loan", "insurance", "government", "kisan credit",
         "yojana", "bima", "karz", "sarkari", "योजना", "सब्सिडी", "लोन", "कर्ज", "बीमा", "सरकार",
     ),
     "soil": (
         "soil", "fertiliser", "fertilizer", "grow", "sow", "sowing", "plant", "mitti", "khad",
-        "मिट्टी", "मिटटी", "खाद", "उर्वरक", "बुवाई", "बोना", "उगा",
+        "urea", "dap", "potash", "mop", "npk", "nitrogen",
+        "मिट्टी", "मिटटी", "खाद", "उर्वरक", "बुवाई", "बोना", "उगा", "यूरिया", "डीएपी", "पोटाश",
     ),
 }
 
@@ -116,9 +123,15 @@ Use ONLY the facts below. Rules:
   "best_mandis" is ranked by what is left after transport.
 - When asked what to grow, name only crops from "suggested_crops", and tell the
   farmer to get their soil tested at the KVK before sowing.
-- Never name a pesticide or a dose. For a sick crop, tell the farmer to ask the
-  nearest KVK or the Kisan Call Centre ({helpline}) before spraying. If they do
-  not know the disease yet, tell them to photograph the leaf in Crop Doctor first.
+- Fertilizer amounts, water levels and pest limits may come only from
+  "guidance". Say it is the general recommendation, and that a soil test card
+  from the KVK gives the exact amount for their field. Prefer the per acre
+  amounts of urea, DAP and MOP.
+- Never name a pesticide or a spray dose. For a pest, you may say when it needs
+  action and the steps without spraying from "guidance". For a sick crop, tell
+  the farmer to ask the nearest KVK or the Kisan Call Centre ({helpline}) before
+  spraying. If they do not know the disease yet, tell them to photograph the
+  leaf in Crop Doctor first.
 - If rain is coming, say so when it matters for spraying, harvest or drying.
 - For a question that is not about farming, say you can only help with farming.
 
@@ -145,6 +158,7 @@ class Facts:
     weather: dict[str, Any] | None = None
     soil: dict[str, Any] | None = None
     schemes: list[dict[str, Any]] = field(default_factory=list)
+    guidance: dict[str, Any] | None = None
 
     @property
     def crops(self) -> CropAdvice | None:
@@ -230,6 +244,7 @@ async def _gather_facts(
         weather=weather,
         soil=soil[0] if soil else None,
         schemes=schemes or [],
+        guidance=guidance_for(crops) if intent in (None, "soil", "water", "disease") else None,
     )
 
 
@@ -296,6 +311,8 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
                 advice.forecast and advice.forecast.heavyRainSoon
             ),
         }
+    if facts.guidance:
+        result["guidance"] = facts.guidance
     if facts.schemes:
         result["schemes"] = [
             {k: s.get(k) for k in ("name", "benefit", "eligibility", "state")}
@@ -319,6 +336,9 @@ _DOSE = re.compile(
 )
 
 
+_KG = re.compile(r"(\d[\d,]*)(?:\.\d+)?\s*(?:kg\b|kgs\b|kilo|किलो|कि\.?ग्रा)", re.IGNORECASE)
+
+
 # An amount of medicine in the app's draft languages. "Millimetre" starts
 # differently in each, so rain is not caught.
 _DRAFT_DOSE = re.compile(
@@ -333,8 +353,16 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
 
     The words around a number are only known well for English and Hindi, so in
     any other language every number has to be in the facts."""
-    if _DOSE.search(reply):
-        return False
+    # Any amount in kilograms must be one the guidance gives, so the model can
+    # quote "57 kg of urea per acre" but not make one up.
+    guided = {int(n) for n in re.findall(r"\d+", json.dumps(facts.get("guidance") or {}))}
+    for match in _KG.finditer(reply):
+        if int(match.group(1).replace(",", "")) not in guided:
+            return False
+    # Every other dose, such as ml of a spray, is made up.
+    for match in _DOSE.finditer(reply):
+        if not _KG.match(match.group(0)):
+            return False
     strict = language not in _RULE_LANGUAGES
     if strict and _DRAFT_DOSE.search(reply):
         return False

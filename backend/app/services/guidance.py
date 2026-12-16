@@ -56,12 +56,14 @@ GUIDANCE: dict[Crop, dict[str, Any]] = {
         },
         "pests": {
             "stem borer": {
+                "hindi_name": "तना छेदक",
                 "act_when": "10% of tillers have dead hearts, or 2% of ears are white.",
                 "without_spraying": "Clip the leaf tips of seedlings before transplanting to "
                 "remove egg masses. Put up 3 pheromone traps per acre to watch for moths. "
                 "Remove stubble after harvest.",
             },
             "brown planthopper": {
+                "hindi_name": "भूरा फुदका",
                 "act_when": "5 to 10 hoppers per hill at the base of the plants.",
                 "without_spraying": "Drain the field for a few days at a time instead of "
                 "keeping water standing. Do not put on extra urea. Avoid planting too "

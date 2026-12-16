@@ -71,6 +71,26 @@ def _speak(client, monkeypatch, transcript, **form):
 # Voice ---------------------------------------------------------------------
 
 
+def test_the_model_sees_the_whole_week_of_forecast() -> None:
+    """So "will it rain next week?" gets an answer, not "I do not know"."""
+    from app.districts import DEFAULT_DISTRICT
+
+    days = [f"2026-12-{d:02d}" for d in range(16, 23)]
+    weather = {
+        "daily": {
+            "time": days,
+            "temperature_2m_max": [30] * 7,
+            "temperature_2m_min": [18] * 7,
+            "precipitation_sum": [0, 0, 0, 0, 0, 12.5, 0],
+        }
+    }
+    facts = agent.facts_for_prompt(agent.Facts(district=DEFAULT_DISTRICT, weather=weather))
+    assert [d["date"] for d in facts["weather"]["next_days"]] == days
+    assert facts["weather"]["next_days"][5]["rain_mm"] == 12.5
+    # Spraying and harvest advice still look only at the next three days.
+    assert agent._rain_mm(weather) == 0
+
+
 def test_voice_chat_empty_audio_returns_400(client) -> None:
     resp = client.post("/chat/voice", files={"audio": ("voice.m4a", b"", "audio/m4a")})
     assert resp.status_code == 400

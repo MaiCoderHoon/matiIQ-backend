@@ -38,6 +38,9 @@ logger = logging.getLogger(__name__)
 KISAN_CALL_CENTRE = "1800-180-1551"
 
 _RAIN_DAYS = 3
+# Days of forecast the model sees: all that Open-Meteo sends by default, so a
+# question about "next week" can be answered.
+_FORECAST_DAYS = 7
 _RAIN_MATTERS_MM = 5
 
 # English, Hindi in both scripts, then a few sure words of Odia, Bengali, Telugu
@@ -120,6 +123,9 @@ Use ONLY the facts below. Rules:
   nearest KVK or the Kisan Call Centre ({helpline}) before spraying. If they do
   not know the disease yet, tell them to photograph the leaf in Crop Doctor first.
 - If rain is coming, say so when it matters for spraying, harvest or drying.
+- "weather.next_days" is the whole forecast. Asked about days past its last
+  date, give what it says for the days it has and say the forecast does not
+  reach further.
 - For a question that is not about farming, say you can only help with farming.
 
 FACTS (JSON):
@@ -278,7 +284,7 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
                     daily.get("temperature_2m_min") or [],
                     daily.get("precipitation_sum") or [],
                 )
-            ][:_RAIN_DAYS],
+            ][:_FORECAST_DAYS],
         }
     if facts.soil:
         result["soil"] = {

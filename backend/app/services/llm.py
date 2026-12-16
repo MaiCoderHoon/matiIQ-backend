@@ -119,6 +119,11 @@ async def groq_vision_json(prompt: str, image_b64: str, mime_type: str) -> dict[
     return parse_json(text)
 
 
+# A farmer waits on the photo check. Gemini can hang for its whole time limit
+# when it is busy, while Groq answers in about 2 s, so Gemini gets less time here.
+GEMINI_VISION_TIMEOUT = 12.0
+
+
 async def gemini_vision_json(prompt: str, image_b64: str, mime_type: str) -> dict[str, Any]:
     text = await _gemini(
         {
@@ -133,7 +138,7 @@ async def gemini_vision_json(prompt: str, image_b64: str, mime_type: str) -> dic
             ],
             "generationConfig": {"responseMimeType": "application/json"},
         },
-        timeout=30.0,
+        timeout=GEMINI_VISION_TIMEOUT,
     )
     return parse_json(text)
 

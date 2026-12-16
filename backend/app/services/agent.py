@@ -355,7 +355,9 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
     any other language every number has to be in the facts."""
     # Any amount in kilograms must be one the guidance gives, so the model can
     # quote "57 kg of urea per acre" but not make one up.
-    guided = {int(n) for n in re.findall(r"\d+", json.dumps(facts.get("guidance") or {}))}
+    # Without ensure_ascii=False, Hindi text turns into \u escapes full of digits.
+    guidance = json.dumps(facts.get("guidance") or {}, ensure_ascii=False)
+    guided = {int(n) for n in re.findall(r"\d+", guidance)}
     for match in _KG.finditer(reply):
         if int(match.group(1).replace(",", "")) not in guided:
             return False

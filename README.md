@@ -1,6 +1,6 @@
-# BhoomiIQ backend
+# matiIQ backend
 
-The API behind the [BhoomiIQ app](https://github.com/MaiCoderHoon/matiIQ), a
+The API behind the [matiIQ app](https://github.com/MaiCoderHoon/matiIQ), a
 voice-first helper for small farmers in India. FastAPI, with Supabase for data,
 Groq and Gemini for AI, and Open-Meteo for weather.
 

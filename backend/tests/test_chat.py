@@ -388,3 +388,206 @@ def test_a_slow_groq_is_given_up_for_gemini(client, monkeypatch) -> None:
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
     assert _ask(client, "Will it rain?")["provider"] == "gemini"
     assert len(limits) == 2 and all(limits)
+
+
+# Fertilizer, water and pest guidance -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("question", "intent"),
+    [
+        ("How much urea for paddy?", "soil"),
+        ("धान में कितना यूरिया डालें?", "soil"),
+        ("How much water should stand in my paddy field?", "water"),
+        ("गेहूं में पहली सिंचाई कब करें?", "water"),
+        ("Stem borer in my paddy, what to do?", "disease"),
+    ],
+)
+def test_guidance_questions_are_understood(question, intent) -> None:
+    assert agent.detect_intent(question) == intent
+
+
+def test_a_fertilizer_question_gets_the_guidance(client, monkeypatch) -> None:
+    seen = _model(monkeypatch, groq="Give about 57 kg urea per acre, in parts.")
+    reply = _ask(client, "How much urea for paddy?")
+    assert reply["reply"] == "Give about 57 kg urea per acre, in parts."
+    system = seen[0][0]["content"]
+    assert '"urea_kg_per_acre": 57' in system and "wheat" not in system.split('"guidance"')[1]
+
+
+def test_a_fertilizer_amount_not_in_the_guidance_is_dropped(client, monkeypatch) -> None:
+    _model(monkeypatch, groq="Give 90 kg urea per acre.")
+    assert "90 kg" not in _ask(client, "How much urea for paddy?")["reply"]
+
+
+def test_a_spray_dose_is_still_dropped(client, monkeypatch) -> None:
+    _model(monkeypatch, groq="Spray 2 ml per litre of water for stem borer.")
+    assert "ml" not in _ask(client, "Stem borer in my paddy, what to do?")["reply"]
+
+
+def test_the_guidance_per_acre_amounts_match_the_hectare_dose() -> None:
+    from app.services.guidance import GUIDANCE
+
+    for crop, guide in GUIDANCE.items():
+        f = guide["fertilizer"]
+        n, p, k = (x * 0.4047 for x in f["n_p2o5_k2o_kg_per_hectare"])
+        assert abs(f["dap_kg_per_acre"] * 0.46 - p) < 0.5, crop
+        assert abs(f["mop_kg_per_acre"] * 0.60 - k) < 0.5, crop
+        assert abs(f["urea_kg_per_acre"] * 0.46 + f["dap_kg_per_acre"] * 0.18 - n) < 0.5, crop
+
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Give 57 kg urea, 35 kg DAP and 27 kg MOP per acre.",
+        "Urea: 57 kg per acre. DAP: 35 kg per acre.",
+        "प्रति एकड़ 57 किलो यूरिया और 35 किलो डीएपी डालें।",
+        "The dose is 80:40:40 kg per hectare, so 80 kg nitrogen per hectare.",
+        "Give 57 kg urea per acre, which comes from 80 kg nitrogen per hectare.",
+        # The fertilizer is named in the sentence before.
+        "For paddy, use urea. Give 57 kg per acre.",
+        "यूरिया डालें। प्रति एकड़ 57 किलो।",
+        # Rounded the way people say it.
+        "Give about 55 kg urea per acre.",
+        "Give about 60 kg urea per acre.",
+    ],
+)
+def test_a_fertilizer_amount_for_the_right_product_is_kept(reply) -> None:
+    from app.services.guidance import guidance_for
+
+    assert agent.is_grounded(reply, {"guidance": guidance_for([Crop.paddy])}, "en")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # 40 is in the table, but as kg per hectare of phosphorus and potash.
+        "Give 40 kg urea per acre.",
+        "प्रति एकड़ 40 किलो यूरिया डालें।",
+        # 27 is the MOP amount, not the DAP one.
+        "Give 57 kg urea and 27 kg DAP per acre.",
+        # 57 is the urea amount, but per acre, not per hectare.
+        "Give 57 kg urea per hectare.",
+        "Give 40 kg nitrogen per hectare.",
+        "Give 57 kg per acre.",
+        "Use urea. Give 40 kg per acre.",
+        "The dose is 80:60:40 kg per hectare.",
+    ],
+)
+def test_a_fertilizer_amount_for_the_wrong_product_is_dropped(reply) -> None:
+    from app.services.guidance import guidance_for
+
+    assert not agent.is_grounded(reply, {"guidance": guidance_for([Crop.paddy])}, "en")
+
+
+def test_a_fertilizer_amount_must_be_for_the_crop_it_is_said_with() -> None:
+    from app.services.guidance import guidance_for
+
+    facts = {"guidance": guidance_for([])}
+    assert agent.is_grounded("For wheat, give 111 kg urea per acre.", facts, "en")
+    assert agent.is_grounded("For paddy 57 kg urea, for wheat 111 kg urea per acre.", facts, "en")
+    assert agent.is_grounded("गेहूं में प्रति एकड़ 111 किलो यूरिया डालें।", facts, "hi")
+    assert agent.is_grounded("Wheat needs urea. Give about 110 kg per acre.", facts, "en")
+    assert not agent.is_grounded("For paddy, give 111 kg urea per acre.", facts, "en")
+    assert not agent.is_grounded("Paddy needs urea. Give 111 kg per acre.", facts, "en")
+    assert not agent.is_grounded("धान में प्रति एकड़ 111 किलो यूरिया डालें।", facts, "hi")
+
+
+def test_hindi_text_in_the_facts_does_not_let_odd_numbers_through() -> None:
+    import json
+
+    from app.services.guidance import guidance_for
+
+    facts = {"guidance": guidance_for([Crop.paddy])}
+    # Escaped, the "र" in "भूरा" becomes backslash u0930, which holds 930.
+    assert "930" in json.dumps(facts) and "930" not in json.dumps(facts, ensure_ascii=False)
+    assert not agent.is_grounded("ଧାନରେ 930 ଟଙ୍କା ଲାଭ ହେବ।", facts, "or")
+    assert agent.is_grounded("ଏକର ପିଛା 57 କିଲୋ ୟୁରିଆ ଦିଅନ୍ତୁ।", facts, "or")
+    assert not agent.is_grounded("ଏକର ପିଛା 40 କିଲୋ ୟୁରିଆ ଦିଅନ୍ତୁ।", facts, "or")
+
+
+def test_a_hindi_fertilizer_amount_from_the_guidance_is_kept() -> None:
+    from app.services.guidance import guidance_for
+
+    facts = {"guidance": guidance_for([Crop.paddy])}
+    assert agent.is_grounded("प्रति एकड़ 57 किलो यूरिया डालें।", facts, "hi")
+    assert not agent.is_grounded("प्रति एकड़ 75 किलो यूरिया डालें।", facts, "hi")
+    assert not agent.is_grounded("Use 57 kg urea per acre.", {}, "en")
+
+
+# Replies a reviewer found reaching the farmer. Each must be dropped.
+@pytest.mark.parametrize(
+    ("question", "model_reply", "dropped"),
+    [
+        # A guntha is 1/40 of an acre.
+        ("How much urea for paddy?", "Use urea. Give 57 kg per guntha.", "57 kg"),
+        ("How much urea for paddy?", "Use urea. Give 57 kg per plant.", "57 kg"),
+        # The ratio is per hectare.
+        ("How much urea for paddy?", "Give urea at 80:40:40 kg per acre.", "80:40:40"),
+        (
+            "Stem borer in my paddy, what to do?",
+            "Do not use urea now. Mix 57 kg per litre of water and spray.",
+            "57 kg",
+        ),
+        # Groundnut is not in the table; 111 kg is wheat's figure.
+        ("How much urea for groundnut?", "For groundnut, use urea: 111 kg per acre.", "111"),
+        # 111 is a dose in the guidance, not a price.
+        ("How much urea for wheat?", "Urea costs ₹111 a bag.", "111"),
+    ],
+)
+def test_an_unsafe_fertilizer_reply_is_dropped(
+    client, monkeypatch, question, model_reply, dropped
+) -> None:
+    _model(monkeypatch, groq=model_reply)
+    reply = _ask(client, question)
+    assert reply["provider"] == "rules" and dropped not in reply["reply"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Give 57 kg urea.",
+        "Give 57 kg urea per bigha.",
+        "प्रति पौधा 57 किलो यूरिया डालें।",
+        "Use 57 kg urea in 200 litres of water per acre.",
+        "The dose is 80:40:40.",
+        "The dose is 80:40:40 kg per acre.",
+        "For groundnut, give 57 kg urea per acre.",
+        "मूंगफली में प्रति एकड़ 57 किलो यूरिया डालें।",
+        "For wheat, give 57 kg urea per acre.",
+    ],
+)
+def test_a_fertilizer_amount_without_a_clear_unit_or_crop_is_dropped(reply) -> None:
+    from app.services.guidance import guidance_for
+
+    assert not agent.is_grounded(reply, {"guidance": guidance_for([Crop.paddy])}, "en")
+
+
+def test_an_amount_is_dropped_when_the_crop_is_unclear() -> None:
+    from app.services.guidance import guidance_for
+
+    facts = {"guidance": guidance_for([])}
+    assert not agent.is_grounded("Give 111 kg urea per acre.", facts, "en")
+    assert not agent.is_grounded("Give urea at 150:60:40 kg per hectare.", facts, "en")
+    assert agent.is_grounded("For wheat, give urea at 150:60:40 kg per hectare.", facts, "en")
+
+
+def test_a_question_about_a_crop_without_guidance_gets_none() -> None:
+    assert not agent._wants_guidance("How much urea for groundnut?", "soil", [])
+    assert agent._wants_guidance("How much urea for paddy?", "soil", [Crop.paddy])
+    assert agent._wants_guidance("How much urea should I use?", "soil", [])
+
+
+def test_a_very_long_reply_is_dropped_quickly() -> None:
+    import time
+
+    from app.services.guidance import guidance_for
+
+    facts = {"guidance": guidance_for([Crop.paddy])}
+    began = time.perf_counter()
+    assert not agent.is_grounded("Urea.\n" + "57 kg\n" * 4000, facts, "en")
+    # Just under the length limit, with as many amounts as fit.
+    assert not agent.is_grounded("Urea. " + "57 kg per acre. " * 120, facts, "en")
+    assert not agent.is_grounded("Urea " + "57 kg " * 300, facts, "en")
+    assert time.perf_counter() - began < 0.5

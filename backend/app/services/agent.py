@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -22,6 +23,7 @@ from typing import Any
 from app.db import Database
 from app.districts import District
 from app.services.crops import CROP_NAMES, SEASON_NAMES, CropAdvice, advise_crops
+from app.services.guidance import guidance_for
 from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
     Crop,
@@ -53,6 +55,7 @@ _INTENTS: dict[str, tuple[str, ...]] = {
         "fungicide", "medicine", "dose", "dawa", "dawai", "rog", "keeda", "patta", "patte",
         "बीमारी", "रोग", "पीले", "पीला", "पत्ते", "पत्ती", "पत्तियां", "धब्ब", "कीट", "कीड",
         "ब्लास्ट", "झुलसा", "दवा", "छिडक", "स्प्रे",
+        "borer", "hopper", "planthopper", "bph", "तना छेदक", "भूरा फुदका", "फुदका",
         "ରୋଗ", "ପୋକ", "রোগ", "পোকা", "తెగులు", "పురుగు", "फवारणी",
     ),
     "sell": (
@@ -69,13 +72,18 @@ _INTENTS: dict[str, tuple[str, ...]] = {
         "mausam", "barish", "baarish", "मौसम", "बारिश", "वर्षा", "तापमान", "गर्मी", "ठंड",
         "ବର୍ଷା", "ପାଣିପାଗ", "বৃষ্টি", "আবহাওয়া", "వర్షం", "వాతావరణ", "पाऊस", "हवामान",
     ),
+    "water": (
+        "water", "irrigation", "irrigate", "irrigating", "flood", "sinchai", "paani", "pani",
+        "पानी", "सिंचाई", "ପାଣି", "জল", "సాగునీ", "पाणी",
+    ),
     "schemes": (
         "scheme", "schemes", "subsidy", "loan", "insurance", "government", "kisan credit",
         "yojana", "bima", "karz", "sarkari", "योजना", "सब्सिडी", "लोन", "कर्ज", "बीमा", "सरकार",
     ),
     "soil": (
         "soil", "fertiliser", "fertilizer", "grow", "sow", "sowing", "plant", "mitti", "khad",
-        "मिट्टी", "मिटटी", "खाद", "उर्वरक", "बुवाई", "बोना", "उगा",
+        "urea", "dap", "potash", "mop", "npk", "nitrogen",
+        "मिट्टी", "मिटटी", "खाद", "उर्वरक", "बुवाई", "बोना", "उगा", "यूरिया", "डीएपी", "पोटाश",
     ),
 }
 
@@ -119,9 +127,15 @@ Use ONLY the facts below. Rules:
   "best_mandis" is ranked by what is left after transport.
 - When asked what to grow, name only crops from "suggested_crops", and tell the
   farmer to get their soil tested at the KVK before sowing.
-- Never name a pesticide or a dose. For a sick crop, tell the farmer to ask the
-  nearest KVK or the Kisan Call Centre ({helpline}) before spraying. If they do
-  not know the disease yet, tell them to photograph the leaf in Crop Doctor first.
+- Fertilizer amounts, water levels and pest limits may come only from
+  "guidance". Say it is the general recommendation, and that a soil test card
+  from the KVK gives the exact amount for their field. Prefer the per acre
+  amounts of urea, DAP and MOP.
+- Never name a pesticide or a spray dose. For a pest in "guidance" (an insect,
+  not a disease), say when it needs action and the steps without spraying. For a sick crop, tell
+  the farmer to ask the nearest KVK or the Kisan Call Centre ({helpline}) before
+  spraying. If they do not know the disease yet, tell them to photograph the
+  leaf in Crop Doctor first.
 - If rain is coming, say so when it matters for spraying, harvest or drying.
 - "weather.next_days" is the whole forecast. Asked about days past its last
   date, give what it says for the days it has and say the forecast does not
@@ -151,6 +165,7 @@ class Facts:
     weather: dict[str, Any] | None = None
     soil: dict[str, Any] | None = None
     schemes: list[dict[str, Any]] = field(default_factory=list)
+    guidance: dict[str, Any] | None = None
 
     @property
     def crops(self) -> CropAdvice | None:
@@ -236,7 +251,16 @@ async def _gather_facts(
         weather=weather,
         soil=soil[0] if soil else None,
         schemes=schemes or [],
+        guidance=guidance_for(crops) if _wants_guidance(question, intent, crops) else None,
     )
+
+
+def _wants_guidance(question: str, intent: str | None, crops: list[Crop]) -> bool:
+    """A question about a crop the guidance does not cover, such as groundnut,
+    gets no guidance, so it is never answered with another crop's figures."""
+    if intent not in (None, "soil", "water", "disease"):
+        return False
+    return bool(crops) or not _OTHER_CROPS.search(question)
 
 
 def _rain_mm(weather: dict[str, Any] | None) -> float | None:
@@ -302,6 +326,8 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
                 advice.forecast and advice.forecast.heavyRainSoon
             ),
         }
+    if facts.guidance:
+        result["guidance"] = facts.guidance
     if facts.schemes:
         result["schemes"] = [
             {k: s.get(k) for k in ("name", "benefit", "eligibility", "state")}
@@ -325,6 +351,193 @@ _DOSE = re.compile(
 )
 
 
+_KG = re.compile(
+    r"(\d[\d,]*)(?:\.\d+)?\s*(?:kg\b|kgs\b|kilo|किलो|कि\.?ग्रा|କିଲୋ|କି\.?ଗ୍ରା|কেজি|কিলো|కిలో|కేజీ)",
+    re.IGNORECASE,
+)
+
+# The words that name each fertilizer, with the guidance figure each one may
+# be quoted with: the per acre amount of the product, or the per hectare
+# amount of the nutrient (its place in N:P2O5:K2O). Potash is said for both
+# MOP and K2O, so the unit after the number decides.
+_FERTILIZERS: tuple[tuple[re.Pattern[str], str | None, int | None], ...] = (
+    (re.compile(r"\burea\b|यूरिया|ୟୁରିଆ|ইউরিয়া|యూరియా", re.I), "urea_kg_per_acre", None),
+    (
+        re.compile(r"\bdap\b|di-?ammonium|डीएपी|डी\.ए\.पी|ଡିଏପି|ডিএপি|డీఏపీ", re.I),
+        "dap_kg_per_acre",
+        None,
+    ),
+    (re.compile(r"\bmop\b|muriate|एमओपी|ଏମଓପି|এমওপি|ఎంఓపీ", re.I), "mop_kg_per_acre", None),
+    (re.compile(r"potash|पोटाश|ପଟାସ|পটাশ|పొటాష్", re.I), "mop_kg_per_acre", 2),
+    (re.compile(r"\bk2o\b|potassium|पोटैशियम", re.I), None, 2),
+    (re.compile(r"nitrogen|नाइट्रोजन|ନାଇଟ୍ରୋଜେନ|নাইট্রোজেন|నత్రజని", re.I), None, 0),
+    (re.compile(r"phosph|\bp2o5\b|फॉस्फ|फास्फ", re.I), None, 1),
+)
+_CROP_WORDS = {
+    "paddy": re.compile(r"paddy|\brice\b|धान|चावल|ଧାନ|ধান|వరి", re.I),
+    "wheat": re.compile(r"wheat|गेहूं|गेहूँ|ଗହମ|গম|గోధుమ", re.I),
+    "maize": re.compile(r"maize|\bcorn\b|मक्का|मकई|ମକା|ভুট্টা|మొక్కజొన్న", re.I),
+}
+# Crops the guidance has no figures for. An amount said with one of these is
+# never checked against another crop's figure.
+_OTHER_CROPS = re.compile(
+    r"groundnut|peanut|mustard|chickpea|\bgram\b|moong|\bmung\b|\burad\b|\barhar\b|\btur\b"
+    r"|lentil|pulses?\b|potato|sugarcane|cotton|soya|jute|millet|ragi|onion|tomato"
+    r"|vegetable|banana|mango|मूंगफली|मूँगफली|सरसों|चना|मूंग|मूँग|उड़द|अरहर|मसूर|दाल|आलू"
+    r"|गन्ना|कपास|सोयाबीन|बाजरा|रागी|प्याज|टमाटर|सब्ज|केला|आम\b"
+    r"|ଚିନାବାଦାମ|ସୋରିଷ|ମୁଗ|ବିରି|ଆଳୁ|ଆଖୁ|କପା|ପିଆଜ|ଟମାଟୋ|ପରିବା"
+    r"|চিনাবাদাম|সরিষা|সর্ষে|মুগ|ছোলা|আলু|আখ|তুলা|পাট|পেঁয়াজ|টমেটো|সবজি"
+    r"|వేరుశెనగ|వేరుశనగ|ఆవాలు|పెసర|శనగ|బంగాళ|చెరకు|పత్తి|ఉల్లి|టమాట|కూరగాయ",
+    re.I,
+)
+_ACRE = re.compile(r"\bacres?\b|एकड़|एकड|ଏକର|একর|ఎకరా|ఎకరం", re.I)
+_HECTARE = re.compile(r"hectares?\b|\bha\b|हेक्टेयर|हेक्टर|ହେକ୍ଟର|হেক্টর|హెక్టా", re.I)
+# Any other measure an amount can be "per": a smaller piece of land, a plant,
+# a litre of water, a bag. None of these is in the guidance.
+_OTHER_UNIT = re.compile(
+    r"guntha|gunta|bigha|biswa|\bcents?\b|decimal|kanal|marla|katha|kattha|\bsq\b|square"
+    r"|\bm2\b|plants?\b|hills?\b|trees?\b|seedlings?\b|lit(?:re|er)s?\b|\bl\b|\bml\b|tank"
+    r"|pump|drum|bucket|bags?\b|sacks?\b|gunny|गुंठा|गुंठे|बीघा|बिस्वा|कट्ठा|डिसमिल|वर्ग"
+    r"|पौध|पौधे|पेड़|लीटर|लिटर|टंकी|बोरी|बोरा|थैल|ଗୁଣ୍ଠ|ଡିସିମିଲ|ଗଛ|ଲିଟର|ବସ୍ତା"
+    r"|বিঘা|কাঠা|শতক|গাছ|লিটার|বস্তা|గుంట|సెంట|మొక్క|లీటర|బస్తా",
+    re.I,
+)
+_SENTENCE_END = re.compile(r"[।!?;\n]|\.(?!\d)")
+_RATIO = re.compile(r"(\d+)\s*:\s*(\d+)\s*:\s*(\d+)")
+# The model is asked for 2 to 4 short sentences. A reply far past that is not
+# checked at all: it is dropped, so a reply that repeats an amount thousands of
+# times cannot keep the server busy.
+_MAX_REPLY_CHARS = 2000
+_MAX_KG_AMOUNTS = 30
+
+_Hit = tuple[int, int, Any]
+
+
+def _hits(patterns: dict[Any, re.Pattern[str]], text: str) -> list[_Hit]:
+    """Where each pattern's words are in [text], by start."""
+    return sorted(
+        (found.start(), found.end(), key)
+        for key, pattern in patterns.items()
+        for found in pattern.finditer(text)
+    )
+
+
+class _Places:
+    """The words of [patterns] found once in a reply, so each amount looks them
+    up instead of reading the whole reply again."""
+
+    def __init__(self, patterns: dict[Any, re.Pattern[str]], text: str) -> None:
+        self.by_start = _hits(patterns, text)
+        self.starts = [start for start, _, _ in self.by_start]
+        self.by_end = sorted(self.by_start, key=lambda hit: hit[1])
+        self.ends = [end for _, end, _ in self.by_end]
+
+    def nearest(self, first: int, last: int, start: int, end: int) -> list[Any]:
+        """The keys in text[first:last] whose words come closest to text[start:end]."""
+        inside = self.by_start[bisect_left(self.starts, first) : bisect_left(self.starts, last)]
+        hits = sorted(
+            (max(s - end, start - e, 0), key) for s, e, key in inside if e <= last
+        )
+        return [key for distance, key in hits if distance == hits[0][0]]
+
+    def named_before(self, before: int) -> list[Any]:
+        """The keys whose words end last before [before], so a later sentence
+        such as "Give 57 kg per acre" can lean on "Use urea." before it."""
+        i = bisect_right(self.ends, before)
+        if not i:
+            return []
+        last = self.ends[i - 1]
+        return [key for _, end, key in self.by_end[bisect_left(self.ends, last) : i]]
+
+    def last_before(self, first: int, start: int) -> Any:
+        """The key whose words end last in text[first:start]."""
+        i = bisect_right(self.ends, start)
+        return self.by_end[i - 1][2] if i and self.by_end[i - 1][0] >= first else None
+
+
+def _rounded(amount: int) -> set[int]:
+    """The amount and the way people round it, so "about 55 kg" or "about 60 kg"
+    for 57 kg is kept too."""
+    return {amount, int(amount / 5 + 0.5) * 5, int(amount / 10 + 0.5) * 10}
+
+
+def _kg_amounts_are_guided(reply: str, guidance: dict[str, Any]) -> bool:
+    """True when every amount in kilograms is the guidance figure for the
+    fertilizer, crop and unit it is said with, such as 57 kg of urea per acre
+    for paddy. Anything that cannot be matched that way is refused: an amount
+    per guntha, per plant or per litre, an amount with no unit, an amount for a
+    crop the guidance does not cover, or one whose crop is unclear. The
+    fertilizer and crop are looked for in the same sentence first, then in the
+    sentences before it."""
+    fertilizer = {
+        crop: guide["fertilizer"] for crop, guide in guidance.items() if "fertilizer" in guide
+    }
+    ratios = list(_RATIO.finditer(reply))
+    # A whole N:P2O5:K2O dose is checked on its own, so its last number is not
+    # read again as an amount on its own.
+    blanked = _RATIO.sub(lambda m: " " * len(m.group(0)), reply)
+    amounts = list(_KG.finditer(blanked))
+    if not ratios and not amounts:
+        return True
+    if len(amounts) > _MAX_KG_AMOUNTS:
+        return False
+    ends = [0, *(m.end() for m in _SENTENCE_END.finditer(reply)), len(reply)]
+    products = _Places({i: pattern for i, (pattern, _, _) in enumerate(_FERTILIZERS)}, reply)
+    crop_words = _Places({**_CROP_WORDS, None: _OTHER_CROPS}, reply)
+    units = _Places({"acre": _ACRE, "hectare": _HECTARE, None: _OTHER_UNIT}, reply)
+
+    def sentence(start: int, end: int) -> tuple[int, int]:
+        return ends[bisect_right(ends, start) - 1], ends[bisect_left(ends, end)]
+
+    def unit(first: int, last: int, start: int, end: int) -> str | None:
+        """"acre" or "hectare" when that is what the amount is per. The first
+        measure after the amount counts, as in "57 kg urea and 35 kg DAP per
+        acre", or else the one before it, as in "प्रति एकड़ 57 किलो"."""
+        i = bisect_left(units.starts, end)
+        if i < len(units.starts) and units.starts[i] < last:
+            return units.by_start[i][2]
+        return units.last_before(first, start)
+
+    def crops_for(first: int, last: int, start: int, end: int) -> list[str] | None:
+        named = crop_words.nearest(first, last, start, end) or crop_words.named_before(first)
+        if not named:
+            # Unclear which crop: fine only when the guidance has one.
+            return list(fertilizer) if len(fertilizer) == 1 else None
+        if any(crop not in fertilizer for crop in named):
+            return None
+        return named
+
+    for ratio in ratios:
+        first, last = sentence(ratio.start(), ratio.end())
+        crops = crops_for(first, last, ratio.start(), ratio.end())
+        if crops is None or unit(first, last, ratio.start(), ratio.end()) != "hectare":
+            return False
+        said = [int(n) for n in ratio.groups()]
+        if not any(fertilizer[crop]["n_p2o5_k2o_kg_per_hectare"] == said for crop in crops):
+            return False
+    for match in amounts:
+        start, end = match.start(), match.end()
+        first, last = sentence(start, end)
+        named = products.nearest(first, last, start, end) or products.named_before(first)
+        crops = crops_for(first, last, start, end)
+        per = unit(first, last, start, end)
+        if not named or crops is None or per is None:
+            return False
+        allowed = set()
+        for crop in crops:
+            for i in named:
+                _, acre_key, hectare_index = _FERTILIZERS[i]
+                if per == "hectare" and hectare_index is not None:
+                    allowed |= _rounded(
+                        fertilizer[crop]["n_p2o5_k2o_kg_per_hectare"][hectare_index]
+                    )
+                elif per == "acre" and acre_key:
+                    allowed |= _rounded(fertilizer[crop][acre_key])
+        if int(match.group(1).replace(",", "")) not in allowed:
+            return False
+    return True
+
+
 # An amount of medicine in the app's draft languages. "Millimetre" starts
 # differently in each, so rain is not caught.
 _DRAFT_DOSE = re.compile(
@@ -339,14 +552,26 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
 
     The words around a number are only known well for English and Hindi, so in
     any other language every number has to be in the facts."""
-    if _DOSE.search(reply):
+    # Any amount in kilograms must be the one the guidance gives for that
+    # fertilizer and crop, so the model can quote "57 kg of urea per acre" for
+    # paddy but not make one up.
+    if len(reply) > _MAX_REPLY_CHARS:
         return False
+    if not _kg_amounts_are_guided(reply, facts.get("guidance") or {}):
+        return False
+    # Every other dose, such as ml of a spray, is made up.
+    for match in _DOSE.finditer(reply):
+        if not _KG.match(match.group(0)):
+            return False
     strict = language not in _RULE_LANGUAGES
     if strict and _DRAFT_DOSE.search(reply):
         return False
+    # A fertilizer amount in the guidance is never a price, so "Urea costs ₹111
+    # a bag" is not let through by 111 kg of urea for wheat.
+    priced = {k: v for k, v in facts.items() if k != "guidance"}
     known = {
         int(n.replace(",", "").split(".")[0])
-        for n in re.findall(_NUMBER, json.dumps(facts, ensure_ascii=False))
+        for n in re.findall(_NUMBER, json.dumps(priced, ensure_ascii=False))
     }
     for match in _RUPEES.finditer(reply):
         digits = (match.group(1) or match.group(2)).replace(",", "")
@@ -357,7 +582,9 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
         allowed = {float(n) for n in re.findall(r"\d+", KISAN_CALL_CENTRE)}
         # Counting, as in "the next 3 days".
         allowed |= set(range(8))
-        for n in re.findall(_NUMBER, json.dumps(facts)):
+        # Without ensure_ascii=False, Hindi text turns into \u escapes full of
+        # digits, and a number such as 930 (from \u0930) would be let through.
+        for n in re.findall(_NUMBER, json.dumps(facts, ensure_ascii=False)):
             exact = float(n.replace(",", ""))
             allowed |= {exact, float(int(exact)), float(round(exact))}
         for n in re.findall(_NUMBER, reply):

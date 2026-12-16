@@ -104,3 +104,29 @@ def test_the_models_own_spray_and_phone_number_are_ignored(monkeypatch) -> None:
     body = _post().json()
     assert body["treatment"] == SPRAY
     assert body["kvk"]["phone"] == "06682-235238"
+
+
+def test_a_slow_gemini_is_given_up_for_groq_quickly(monkeypatch) -> None:
+    """At the network level, so the time limits themselves are checked."""
+    import httpx
+
+    from app.services import llm
+    from config import settings
+
+    limits = {}
+
+    async def handle(self, request, **kwargs):
+        if "googleapis" in request.url.host:
+            limits["gemini"] = request.extensions["timeout"]["read"]
+            raise httpx.ReadTimeout("too slow", request=request)
+        limits["groq"] = request.extensions["timeout"]["read"]
+        text = '{"disease": "healthy", "confidence": 0.9}'
+        return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
+
+    monkeypatch.setattr(settings, "groq_api_key", "key")
+    monkeypatch.setattr(settings, "gemini_api_key", "key")
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    resp = _post()
+    assert resp.status_code == 200
+    assert resp.json()["disease"] == "healthy"
+    assert limits["gemini"] == llm.GEMINI_VISION_TIMEOUT < limits["groq"]

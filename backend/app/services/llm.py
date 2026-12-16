@@ -38,16 +38,31 @@ async def _groq_chat(payload: dict[str, Any], timeout: float) -> str:
     return (resp.json()["choices"][0]["message"]["content"] or "").strip()
 
 
+# Google answers these when a model is overloaded or over quota. Another model
+# usually still has room, so it is worth one more try there.
+GEMINI_BUSY_STATUSES = {429, 503}
+
+
 async def _gemini(payload: dict[str, Any], timeout: float) -> str:
     # The key goes in a header: in the URL it would end up in request logs.
     api_key = settings.require("GEMINI_API_KEY")
+    models = [settings.gemini_model]
+    fallback = settings.gemini_fallback_model
+    if fallback and fallback != settings.gemini_model:
+        models.append(fallback)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(
-            f"{GEMINI_URL}/{settings.gemini_model}:generateContent",
-            headers={"x-goog-api-key": api_key},
-            json=payload,
-        )
-        resp.raise_for_status()
+        for i, model in enumerate(models):
+            resp = await client.post(
+                f"{GEMINI_URL}/{model}:generateContent",
+                headers={"x-goog-api-key": api_key},
+                json=payload,
+            )
+            last = i == len(models) - 1
+            if resp.status_code in GEMINI_BUSY_STATUSES and not last:
+                logger.warning("gemini model %s busy: HTTP %s", model, resp.status_code)
+                continue
+            resp.raise_for_status()
+            break
     parts = resp.json()["candidates"][0]["content"]["parts"]
     return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
 

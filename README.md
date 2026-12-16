@@ -64,6 +64,10 @@ Each IP address may make 60 requests a minute, and 6 a minute to each route that
 uses AI (`/diagnose`, `/chat/voice` and `/chat/text`). Both can be changed with
 `RATE_LIMIT_PER_MINUTE` and `AI_RATE_LIMIT_PER_MINUTE`.
 
+On Render the address is read from `CF-Connecting-IP`. Behind another proxy, set
+`CLIENT_IP_HEADER` to a header that proxy sets itself. With neither, the address
+of the connection is used.
+
 Chat takes the app's six languages: `en`, `hi`, `or`, `bn`, `te` and `mr`. The
 answer's `language` says what it is written in, because without AI the last four
 are answered in English.

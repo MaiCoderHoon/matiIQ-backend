@@ -87,8 +87,7 @@ Choices to confirm:
 - A pool started in the app has no buyer offers, nobody can leave a pool, and
   farmers who join from a phone show no name.
 - Schemes, transport costs, pools and the soil's N, P and K are sample data.
-- The rate limit is kept in memory, so it restarts with the server, and it
-  trusts the `X-Forwarded-For` header. That is enough for a demo, not for abuse.
+- The rate limit is kept in memory, so it restarts with the server.
 
 ## Checked on 13 December 2026
 

@@ -1,3 +1,4 @@
+import ipaddress
 import time
 from collections import defaultdict, deque
 
@@ -6,6 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from app.errors import error_response
+from config import settings
 
 # Addresses kept before the idle ones are dropped, so memory cannot fill up.
 _MAX_ADDRESSES = 10_000
@@ -40,10 +42,23 @@ class RateLimiter:
         return True, 0
 
 
+def _address_header() -> str:
+    if settings.client_ip_header is not None:
+        return settings.client_ip_header.strip()
+    return "cf-connecting-ip" if settings.render else ""
+
+
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    """The caller's address, from the header the proxy sets or else from the
+    connection. X-Forwarded-For is not read: a proxy adds to what the caller
+    sent, so the caller can put anything in it."""
+    header = _address_header()
+    values = request.headers.getlist(header) if header else []
+    if len(values) == 1:
+        try:
+            return str(ipaddress.ip_address(values[0].strip()))
+        except ValueError:
+            pass
     return request.client.host if request.client else "unknown"
 
 

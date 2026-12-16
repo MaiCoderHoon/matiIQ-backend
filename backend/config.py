@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     # For each route that uses the AI quota: /diagnose, /chat/voice, /chat/text.
     ai_rate_limit_per_minute: int = 6
 
+    # The header that holds the caller's address, set by the proxy in front of
+    # the app. Only name one the proxy sets itself. Empty trusts no header. Left
+    # unset, it is CF-Connecting-IP on Render (which sets RENDER) and empty elsewhere.
+    client_ip_header: str | None = None
+    render: bool = False
+
     # data.gov.in key, used only by scripts/import_prices.py.
     data_gov_api_key: str | None = None
 

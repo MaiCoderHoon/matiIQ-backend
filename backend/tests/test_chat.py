@@ -416,6 +416,68 @@ def test_the_guidance_per_acre_amounts_match_the_hectare_dose() -> None:
         assert abs(f["urea_kg_per_acre"] * 0.46 + f["dap_kg_per_acre"] * 0.18 - n) < 0.5, crop
 
 
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Give 57 kg urea, 35 kg DAP and 27 kg MOP per acre.",
+        "Urea: 57 kg per acre. DAP: 35 kg per acre.",
+        "प्रति एकड़ 57 किलो यूरिया और 35 किलो डीएपी डालें।",
+        "The dose is 80:40:40 kg per hectare, so 80 kg nitrogen per hectare.",
+        "Give 57 kg urea per acre, which comes from 80 kg nitrogen per hectare.",
+    ],
+)
+def test_a_fertilizer_amount_for_the_right_product_is_kept(reply) -> None:
+    from app.services.guidance import guidance_for
+
+    assert agent.is_grounded(reply, {"guidance": guidance_for([Crop.paddy])}, "en")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # 40 is in the table, but as kg per hectare of phosphorus and potash.
+        "Give 40 kg urea per acre.",
+        "प्रति एकड़ 40 किलो यूरिया डालें।",
+        # 27 is the MOP amount, not the DAP one.
+        "Give 57 kg urea and 27 kg DAP per acre.",
+        # 57 is the urea amount, but per acre, not per hectare.
+        "Give 57 kg urea per hectare.",
+        "Give 40 kg nitrogen per hectare.",
+        "Give 57 kg per acre.",
+        "The dose is 80:60:40 kg per hectare.",
+    ],
+)
+def test_a_fertilizer_amount_for_the_wrong_product_is_dropped(reply) -> None:
+    from app.services.guidance import guidance_for
+
+    assert not agent.is_grounded(reply, {"guidance": guidance_for([Crop.paddy])}, "en")
+
+
+def test_a_fertilizer_amount_must_be_for_the_crop_it_is_said_with() -> None:
+    from app.services.guidance import guidance_for
+
+    facts = {"guidance": guidance_for([])}
+    assert agent.is_grounded("For wheat, give 111 kg urea per acre.", facts, "en")
+    assert agent.is_grounded("For paddy 57 kg urea, for wheat 111 kg urea per acre.", facts, "en")
+    assert agent.is_grounded("गेहूं में प्रति एकड़ 111 किलो यूरिया डालें।", facts, "hi")
+    assert not agent.is_grounded("For paddy, give 111 kg urea per acre.", facts, "en")
+    assert not agent.is_grounded("धान में प्रति एकड़ 111 किलो यूरिया डालें।", facts, "hi")
+
+
+def test_hindi_text_in_the_facts_does_not_let_odd_numbers_through() -> None:
+    import json
+
+    from app.services.guidance import guidance_for
+
+    facts = {"guidance": guidance_for([Crop.paddy])}
+    # Escaped, the "र" in "भूरा" becomes backslash u0930, which holds 930.
+    assert "930" in json.dumps(facts) and "930" not in json.dumps(facts, ensure_ascii=False)
+    assert not agent.is_grounded("ଧାନରେ 930 ଟଙ୍କା ଲାଭ ହେବ।", facts, "or")
+    assert agent.is_grounded("ଏକର ପିଛା 57 କିଲୋ ୟୁରିଆ ଦିଅନ୍ତୁ।", facts, "or")
+    assert not agent.is_grounded("ଏକର ପିଛା 40 କିଲୋ ୟୁରିଆ ଦିଅନ୍ତୁ।", facts, "or")
+
+
 def test_a_hindi_fertilizer_amount_from_the_guidance_is_kept() -> None:
     from app.services.guidance import guidance_for
 

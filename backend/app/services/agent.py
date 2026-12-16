@@ -336,7 +336,104 @@ _DOSE = re.compile(
 )
 
 
-_KG = re.compile(r"(\d[\d,]*)(?:\.\d+)?\s*(?:kg\b|kgs\b|kilo|किलो|कि\.?ग्रा)", re.IGNORECASE)
+_KG = re.compile(
+    r"(\d[\d,]*)(?:\.\d+)?\s*(?:kg\b|kgs\b|kilo|किलो|कि\.?ग्रा|କିଲୋ|କି\.?ଗ୍ରା|কেজি|কিলো|కిలో|కేజీ)",
+    re.IGNORECASE,
+)
+
+# The words that name each fertilizer, with the guidance figure each one may
+# be quoted with: the per acre amount of the product, or the per hectare
+# amount of the nutrient (its place in N:P2O5:K2O). Potash is said for both
+# MOP and K2O, so the unit after the number decides.
+_FERTILIZERS: tuple[tuple[re.Pattern[str], str | None, int | None], ...] = (
+    (re.compile(r"\burea\b|यूरिया|ୟୁରିଆ|ইউরিয়া|యూరియా", re.I), "urea_kg_per_acre", None),
+    (
+        re.compile(r"\bdap\b|di-?ammonium|डीएपी|डी\.ए\.पी|ଡିଏପି|ডিএপি|డీఏపీ", re.I),
+        "dap_kg_per_acre",
+        None,
+    ),
+    (re.compile(r"\bmop\b|muriate|एमओपी|ଏମଓପି|এমওপি|ఎంఓపీ", re.I), "mop_kg_per_acre", None),
+    (re.compile(r"potash|पोटाश|ପଟାସ|পটাশ|పొటాష్", re.I), "mop_kg_per_acre", 2),
+    (re.compile(r"\bk2o\b|potassium|पोटैशियम", re.I), None, 2),
+    (re.compile(r"nitrogen|नाइट्रोजन|ନାଇଟ୍ରୋଜେନ|নাইট্রোজেন|నత్రజని", re.I), None, 0),
+    (re.compile(r"phosph|\bp2o5\b|फॉस्फ|फास्फ", re.I), None, 1),
+)
+_CROP_WORDS = {
+    "paddy": re.compile(r"paddy|\brice\b|धान|चावल|ଧାନ|ধান|వరి", re.I),
+    "wheat": re.compile(r"wheat|गेहूं|गेहूँ|ଗହମ|গম|గోధుమ", re.I),
+    "maize": re.compile(r"maize|\bcorn\b|मक्का|मकई|ମକା|ভুট্টা|మొక్కజొన్న", re.I),
+}
+_HECTARE = re.compile(r"hectare|\bha\b|हेक्टेयर|हेक्टर|ହେକ୍ଟର|হেক্টর|హెక్టా", re.I)
+_SENTENCE_END = re.compile(r"[।!?;\n]|\.(?!\d)")
+_RATIO = re.compile(r"(\d+)\s*:\s*(\d+)\s*:\s*(\d+)")
+
+
+def _distance(found: re.Match[str], start: int, end: int) -> int:
+    return max(found.start() - end, start - found.end(), 0)
+
+
+def _nearest(
+    patterns: dict[Any, re.Pattern[str]], text: str, start: int, end: int
+) -> list[Any]:
+    """The keys whose words come closest to text[start:end]."""
+    hits = sorted(
+        (_distance(found, start, end), key)
+        for key, pattern in patterns.items()
+        for found in pattern.finditer(text)
+    )
+    return [key for distance, key in hits if distance == hits[0][0]]
+
+
+def _kg_amounts_are_guided(reply: str, guidance: dict[str, Any]) -> bool:
+    """True when every amount in kilograms is the guidance figure for the
+    fertilizer and crop it is said with, such as 57 kg of urea per acre for
+    paddy. A number that is in the guidance for something else is not enough."""
+    fertilizer = {
+        crop: guide["fertilizer"] for crop, guide in guidance.items() if "fertilizer" in guide
+    }
+    ratios = {tuple(f["n_p2o5_k2o_kg_per_hectare"]) for f in fertilizer.values()}
+    for ratio in _RATIO.finditer(reply):
+        if tuple(int(n) for n in ratio.groups()) not in ratios:
+            return False
+    # A whole N:P2O5:K2O dose is checked above, so its last number is not read
+    # again as an amount on its own.
+    reply = _RATIO.sub(lambda m: " " * len(m.group(0)), reply)
+    products = {i: pattern for i, (pattern, _, _) in enumerate(_FERTILIZERS)}
+    for match in _KG.finditer(reply):
+        ends = [0, *(m.end() for m in _SENTENCE_END.finditer(reply)), len(reply)]
+        first = max(e for e in ends if e <= match.start())
+        last = min(e for e in ends if e >= match.end())
+        sentence, start, end = reply[first:last], match.start() - first, match.end() - first
+        named = _nearest(products, sentence, start, end)
+        if not named:
+            return False
+        # With more than one crop in the guidance, the crop named nearest in
+        # the sentence counts, then any crop named in the reply.
+        crops = list(fertilizer)
+        if len(crops) > 1:
+            words = {crop: _CROP_WORDS[crop] for crop in crops if crop in _CROP_WORDS}
+            crops = (
+                _nearest(words, sentence, start, end)
+                or [crop for crop, pattern in words.items() if pattern.search(reply)]
+                or crops
+            )
+        # The unit is read up to the next amount, so "57 kg urea per acre, or
+        # 80 kg nitrogen per hectare" reads each amount with its own unit.
+        following = _KG.search(sentence, end)
+        per_hectare = _HECTARE.search(
+            sentence, end, following.start() if following else len(sentence)
+        )
+        allowed = set()
+        for crop in crops:
+            for i in named:
+                _, acre_key, hectare_index = _FERTILIZERS[i]
+                if per_hectare and hectare_index is not None:
+                    allowed.add(fertilizer[crop]["n_p2o5_k2o_kg_per_hectare"][hectare_index])
+                elif not per_hectare and acre_key:
+                    allowed.add(fertilizer[crop][acre_key])
+        if int(match.group(1).replace(",", "")) not in allowed:
+            return False
+    return True
 
 
 # An amount of medicine in the app's draft languages. "Millimetre" starts
@@ -353,14 +450,11 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
 
     The words around a number are only known well for English and Hindi, so in
     any other language every number has to be in the facts."""
-    # Any amount in kilograms must be one the guidance gives, so the model can
-    # quote "57 kg of urea per acre" but not make one up.
-    # Without ensure_ascii=False, Hindi text turns into \u escapes full of digits.
-    guidance = json.dumps(facts.get("guidance") or {}, ensure_ascii=False)
-    guided = {int(n) for n in re.findall(r"\d+", guidance)}
-    for match in _KG.finditer(reply):
-        if int(match.group(1).replace(",", "")) not in guided:
-            return False
+    # Any amount in kilograms must be the one the guidance gives for that
+    # fertilizer and crop, so the model can quote "57 kg of urea per acre" for
+    # paddy but not make one up.
+    if not _kg_amounts_are_guided(reply, facts.get("guidance") or {}):
+        return False
     # Every other dose, such as ml of a spray, is made up.
     for match in _DOSE.finditer(reply):
         if not _KG.match(match.group(0)):
@@ -381,7 +475,9 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
         allowed = {float(n) for n in re.findall(r"\d+", KISAN_CALL_CENTRE)}
         # Counting, as in "the next 3 days".
         allowed |= set(range(8))
-        for n in re.findall(_NUMBER, json.dumps(facts)):
+        # Without ensure_ascii=False, Hindi text turns into \u escapes full of
+        # digits, and a number such as 930 (from \u0930) would be let through.
+        for n in re.findall(_NUMBER, json.dumps(facts, ensure_ascii=False)):
             exact = float(n.replace(",", ""))
             allowed |= {exact, float(int(exact)), float(round(exact))}
         for n in re.findall(_NUMBER, reply):

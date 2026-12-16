@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     groq_vision_model: str = "qwen/qwen3.8-27b"
     groq_speech_model: str = "whisper-large-v3-turbo"
     gemini_model: str = "gemini-3.8-flash"
+    # Tried once when gemini_model answers that it is overloaded (HTTP 503) or
+    # over quota (429). Empty turns this off.
+    gemini_fallback_model: str = "gemini-3.5-flash"
 
     # Serves in-memory SAMPLE data instead of Supabase. Never set this by
     # accident: it has to be asked for, so a missing key cannot pass sample

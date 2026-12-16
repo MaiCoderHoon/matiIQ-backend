@@ -106,3 +106,44 @@ def test_the_gemini_key_is_not_in_the_url(monkeypatch) -> None:
 
 def test_the_seed_file_is_up_to_date() -> None:
     assert SEED_FILE.read_text(encoding="utf-8") == seed_sql(), "run: python -m scripts.make_seed"
+
+
+def _gemini_answers(monkeypatch, statuses: list[int]) -> list:
+    from app.services import llm
+
+    monkeypatch.setattr(settings, "gemini_api_key", "key")
+    seen = []
+
+    async def handle(self, request, **kwargs):
+        seen.append(str(request.url))
+        status = statuses[len(seen) - 1]
+        answer = {"candidates": [{"content": {"parts": [{"text": "hi"}]}}]}
+        return httpx.Response(status, json=answer if status == 200 else {}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    messages = [{"role": "user", "content": "u"}]
+    return seen, lambda: asyncio.run(llm.call_gemini(messages))
+
+
+def test_a_busy_gemini_model_is_retried_on_the_fallback_model(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "gemini_model", "main-model")
+    monkeypatch.setattr(settings, "gemini_fallback_model", "spare-model")
+    seen, call = _gemini_answers(monkeypatch, [503, 200])
+    assert call() == "hi"
+    assert "main-model" in seen[0] and "spare-model" in seen[1]
+
+
+def test_other_gemini_errors_are_not_retried(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "gemini_fallback_model", "spare-model")
+    seen, call = _gemini_answers(monkeypatch, [400])
+    with pytest.raises(httpx.HTTPStatusError):
+        call()
+    assert len(seen) == 1
+
+
+def test_the_gemini_fallback_can_be_turned_off(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "gemini_fallback_model", "")
+    seen, call = _gemini_answers(monkeypatch, [503])
+    with pytest.raises(httpx.HTTPStatusError):
+        call()
+    assert len(seen) == 1

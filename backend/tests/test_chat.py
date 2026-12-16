@@ -425,6 +425,12 @@ def test_the_guidance_per_acre_amounts_match_the_hectare_dose() -> None:
         "प्रति एकड़ 57 किलो यूरिया और 35 किलो डीएपी डालें।",
         "The dose is 80:40:40 kg per hectare, so 80 kg nitrogen per hectare.",
         "Give 57 kg urea per acre, which comes from 80 kg nitrogen per hectare.",
+        # The fertilizer is named in the sentence before.
+        "For paddy, use urea. Give 57 kg per acre.",
+        "यूरिया डालें। प्रति एकड़ 57 किलो।",
+        # Rounded the way people say it.
+        "Give about 55 kg urea per acre.",
+        "Give about 60 kg urea per acre.",
     ],
 )
 def test_a_fertilizer_amount_for_the_right_product_is_kept(reply) -> None:
@@ -445,6 +451,7 @@ def test_a_fertilizer_amount_for_the_right_product_is_kept(reply) -> None:
         "Give 57 kg urea per hectare.",
         "Give 40 kg nitrogen per hectare.",
         "Give 57 kg per acre.",
+        "Use urea. Give 40 kg per acre.",
         "The dose is 80:60:40 kg per hectare.",
     ],
 )
@@ -461,7 +468,9 @@ def test_a_fertilizer_amount_must_be_for_the_crop_it_is_said_with() -> None:
     assert agent.is_grounded("For wheat, give 111 kg urea per acre.", facts, "en")
     assert agent.is_grounded("For paddy 57 kg urea, for wheat 111 kg urea per acre.", facts, "en")
     assert agent.is_grounded("गेहूं में प्रति एकड़ 111 किलो यूरिया डालें।", facts, "hi")
+    assert agent.is_grounded("Wheat needs urea. Give about 110 kg per acre.", facts, "en")
     assert not agent.is_grounded("For paddy, give 111 kg urea per acre.", facts, "en")
+    assert not agent.is_grounded("Paddy needs urea. Give 111 kg per acre.", facts, "en")
     assert not agent.is_grounded("धान में प्रति एकड़ 111 किलो यूरिया डालें।", facts, "hi")
 
 

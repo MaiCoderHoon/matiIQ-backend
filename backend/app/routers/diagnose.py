@@ -1,9 +1,11 @@
 import base64
 import logging
 import math
+import time
 from enum import Enum
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
@@ -116,15 +118,39 @@ async def diagnose_with_groq(image_bytes: bytes, mime_type: str) -> dict[str, An
     )
 
 
+# When Gemini says its quota is used up, asking again on every photo only adds
+# a wasted call. Photos go straight to Groq for this long instead.
+GEMINI_QUOTA_PAUSE_SECONDS = 300.0
+_gemini_paused_until = 0.0
+
+
+def _gemini_paused() -> bool:
+    return time.monotonic() < _gemini_paused_until
+
+
+def _pause_gemini_if_over_quota(exc: Exception) -> None:
+    global _gemini_paused_until
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+        _gemini_paused_until = time.monotonic() + GEMINI_QUOTA_PAUSE_SECONDS
+        logger.warning(
+            "Gemini is over quota; using Groq only for %.0f s", GEMINI_QUOTA_PAUSE_SECONDS
+        )
+
+
 @router.post("/diagnose", response_model=DiagnosisOut)
 async def diagnose_crop(photo: UploadFile = File(...)) -> DiagnosisOut:
     """Diagnose a rice leaf photo using Gemini Flash with Groq as fallback."""
     image_bytes = await read_upload(photo, empty="the photo is empty")
     mime_type = photo.content_type if photo.content_type in _IMAGE_TYPES else "image/jpeg"
-    for provider in (diagnose_with_gemini, diagnose_with_groq):
+    providers = [diagnose_with_gemini, diagnose_with_groq]
+    if _gemini_paused():
+        providers = [diagnose_with_groq]
+    for provider in providers:
         try:
             return _build_diagnosis(await provider(image_bytes, mime_type))
         except Exception as exc:
             logger.warning("%s failed: %s", getattr(provider, "__name__", "provider"), describe_error(exc))
+            if provider is diagnose_with_gemini:
+                _pause_gemini_if_over_quota(exc)
 
     raise HTTPException(status_code=503, detail="Diagnosis service unavailable")

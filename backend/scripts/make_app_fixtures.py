@@ -85,10 +85,16 @@ def main(folder: Path) -> None:
     audio = {"audio": ("question.wav", b"sound", "audio/wav")}
     save("chat_voice", client.post("/chat/voice", files=audio, data={"language": "hi"}))
 
-    for disease in ("riceBlast", "brownSpot", "unknown"):
+    # A clear photo, one that is fairly sure, and a blurred one.
+    answers = {
+        "riceBlast": {"scores": {"riceBlast": 0.96, "brownSpot": 0.04}, "photoQuality": "good"},
+        "brownSpot": {"scores": {"brownSpot": 0.85, "riceBlast": 0.15}, "photoQuality": "good"},
+        "unknown": {"scores": {"riceBlast": 0.9, "healthy": 0.1}, "photoQuality": "poor"},
+    }
+    for disease, answer in answers.items():
 
-        async def model(_image: bytes, _type: str, disease: str = disease) -> dict[str, Any]:
-            return {"disease": disease, "confidence": 0.9}
+        async def model(_image: bytes, _type: str, answer: dict = answer) -> dict[str, Any]:
+            return answer
 
         diagnose.diagnose_with_gemini = model
         photo = {"photo": ("leaf.jpg", b"photo", "image/jpeg")}

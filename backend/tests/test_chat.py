@@ -142,7 +142,10 @@ def test_the_model_gets_the_facts_and_the_language(client, monkeypatch) -> None:
     system = seen[0][0]["content"]
     assert "Devanagari" in system
     assert '"price_rupees_per_quintal": 2090' in system
-    assert '"left_after_transport": 2048' in system
+    # Bargarh: 2,090 less 42 transport, 5 storage and 1.5% fees.
+    assert '"take_home": 2012' in system
+    assert '"government_procurement": {"msp": 2441, "distance_km": 12, "take_home": 2429}' in system
+    assert '"forecast_7_days": {"expected": 2098, "low": 2084, "high": 2112}' in system
     assert '"crop": "wheat"' not in system
 
 
@@ -181,7 +184,9 @@ def test_made_up_prices_and_doses_are_replaced(client, monkeypatch, made_up) -> 
     "grounded",
     [
         "Paddy is ₹2,090 per quintal at Bargarh, 42 km away.",
-        "बरगढ़ में धान ₹2,090 प्रति क्विंटल है, ढुलाई के बाद ₹2,048 बचेंगे।",
+        "बरगढ़ में धान ₹2,090 प्रति क्विंटल है, सारे खर्च के बाद ₹2,012 बचेंगे।",
+        "Selling to the government at the MSP of ₹2,441 leaves you ₹2,429.",
+        "Next week paddy may be between ₹2,084 and ₹2,112.",
         "धान का भाव २०९० रुपये है।",
         "The price is steady, so it is a good time to sell.",
     ],
@@ -198,8 +203,10 @@ def test_answers_that_match_the_facts_are_kept(client, monkeypatch, grounded) ->
 def test_price_without_a_model(client) -> None:
     body = _ask(client, "What is the price of paddy today?")
     assert body == {
-        "reply": "Paddy is ₹2,090 per quintal at Bargarh mandi. After transport you keep the "
-        "most at Bargarh: ₹2,048 per quintal, 42 km away.",
+        "reply": "Paddy is ₹2,090 per quintal at Bargarh mandi. After transport, storage and "
+        "fees you keep the most at Bargarh: ₹2,012 per quintal, 42 km away. The government "
+        "procurement centre pays the MSP of ₹2,441, so you keep ₹2,429 per quintal after "
+        "transport, 12 km away. You must register first, and payment can take a few days.",
         "language": "en",
         "provider": "rules",
         "verdictCrop": "paddy",

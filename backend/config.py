@@ -1,3 +1,4 @@
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,8 +34,12 @@ class Settings(BaseSettings):
     # For each route that uses the AI quota: /diagnose, /chat/voice, /chat/text.
     ai_rate_limit_per_minute: int = 6
 
-    # data.gov.in key, used only by scripts/import_prices.py.
-    data_gov_api_key: str | None = None
+    # data.gov.in key, for scripts/import_prices.py and /mandis/live. Either
+    # DATA_GOV_API_KEY or DATA_GOV_IN_API_KEY works.
+    data_gov_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("data_gov_api_key", "data_gov_in_api_key"),
+    )
 
     # Read as text, not a bool, so a stray value means off instead of an error
     # at start-up. Use whatsapp_calling to read it.

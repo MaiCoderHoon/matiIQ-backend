@@ -1,14 +1,20 @@
 -- SAMPLE DATA for trying the backend on a new Supabase project. Not real prices,
 -- farmers or soil tests. Written by backend/scripts/make_seed.py: do not edit.
--- Safe to run more than once: rows that are already there are left alone.
+-- Safe to run more than once: rows that are already there are left alone, but
+-- for the columns that later migrations added, which are filled in.
 
-insert into mandis (id, name, district, names, distance_km, transport_cost_per_km) values
-    ('80aa2ffe-b456-5d0c-ad8f-52c948c5407f', 'Attabira', 'bargarh', '{"english": "Attabira", "hindi": "अटाबिरा"}'::jsonb, 18, 1.0),
-    ('45d02e47-739a-534a-a6e7-d2a1db7b08fc', 'Bargarh', 'bargarh', '{"english": "Bargarh", "hindi": "बरगढ़"}'::jsonb, 42, 1.0),
-    ('7a4455b2-47b2-5e8e-8b78-77fb654f6ac9', 'Padampur', 'bargarh', '{"english": "Padampur", "hindi": "पद्मपुर"}'::jsonb, 64, 1.25),
-    ('0ec76d17-2c16-5140-810f-c489bd29b74f', 'Sambalpur', 'sambalpur', '{"english": "Sambalpur", "hindi": "संबलपुर"}'::jsonb, 80, 1.25),
-    ('5922aa4d-8234-51d1-8336-49e63f096ffa', 'Jharsuguda', 'jharsuguda', '{"english": "Jharsuguda", "hindi": "झारसुगुड़ा"}'::jsonb, 96, 1.5)
-on conflict do nothing;
+insert into mandis (id, name, district, names, distance_km, transport_cost_per_km, kind, storage_cost_per_quintal, fee_percent) values
+    ('80aa2ffe-b456-5d0c-ad8f-52c948c5407f', 'Attabira', 'bargarh', '{"english": "Attabira", "hindi": "अटाबिरा"}'::jsonb, 18, 1.0, 'market', 3, 1.5),
+    ('45d02e47-739a-534a-a6e7-d2a1db7b08fc', 'Bargarh', 'bargarh', '{"english": "Bargarh", "hindi": "बरगढ़"}'::jsonb, 42, 1.0, 'market', 5, 1.5),
+    ('7a4455b2-47b2-5e8e-8b78-77fb654f6ac9', 'Padampur', 'bargarh', '{"english": "Padampur", "hindi": "पद्मपुर"}'::jsonb, 64, 1.25, 'market', 8, 1.5),
+    ('0ec76d17-2c16-5140-810f-c489bd29b74f', 'Sambalpur', 'sambalpur', '{"english": "Sambalpur", "hindi": "संबलपुर"}'::jsonb, 80, 1.25, 'market', 10, 1.5),
+    ('5922aa4d-8234-51d1-8336-49e63f096ffa', 'Jharsuguda', 'jharsuguda', '{"english": "Jharsuguda", "hindi": "झारसुगुड़ा"}'::jsonb, 96, 1.5, 'market', 12, 1.5),
+    ('b08bfbe7-b21b-5e51-9417-b1f6af0b0af2', 'Bargarh procurement centre', 'bargarh', '{"english": "Government procurement (MSP)", "hindi": "सरकारी खरीद (एमएसपी)"}'::jsonb, 12, 1.0, 'procurement', 0, 0)
+on conflict (id) do update set kind = excluded.kind, storage_cost_per_quintal = excluded.storage_cost_per_quintal, fee_percent = excluded.fee_percent;
+
+insert into msp_prices (crop, season, price_per_quintal) values
+    ('paddy', '2026-27', 2441)
+on conflict (crop, season) do update set price_per_quintal = excluded.price_per_quintal;
 
 insert into crop_prices (id, crop, mandi, district, price_per_quintal, date) values
     ('6f720631-c3cc-5f22-9f68-cee920960fac', 'paddy', 'Bargarh', 'bargarh', 2036, current_date - 30),
@@ -141,13 +147,13 @@ insert into users (id, phone, district) values
     ('9a68e6a1-290e-52f6-abb8-46e796fc5fb5', null, 'bargarh')
 on conflict do nothing;
 
-insert into pools (id, crop, target_kg, village_names, offer_paise_per_kg, mandi_paise_per_kg, buyer_count, distance_km) values
-    ('36977970-525c-5dce-9526-651ea2506c78', 'paddy', 10000, '{"english": "Bheden", "hindi": "भेडेन"}'::jsonb, 2150, 2010, 3, 0),
-    ('b44cc8b8-c43a-5f2b-ab60-d16e9f039379', 'maize', 8000, '{"english": "Sohela", "hindi": "सोहेला"}'::jsonb, 1900, 1820, 2, 12),
-    ('b42fa539-3e77-587d-a95f-9e99490c8c34', 'wheat', 6000, '{"english": "Bijepur", "hindi": "बिजेपुर"}'::jsonb, null, null, 0, 9),
-    ('8930c797-2665-51a7-8e94-5862bb2247d0', 'paddy', 10000, '{"english": "Attabira", "hindi": "अटाबिरा"}'::jsonb, 2140, 2010, 2, 6),
-    ('f37bf1ea-4222-5d43-a362-aaf546108de7', 'maize', 5000, '{"english": "Bhatli", "hindi": "भटली"}'::jsonb, 1920, 1850, 1, 15)
-on conflict do nothing;
+insert into pools (id, crop, target_kg, village_names, offer_paise_per_kg, mandi_paise_per_kg, buyer_count, distance_km, truck_cost_rupees, solo_rupees_per_quintal) values
+    ('36977970-525c-5dce-9526-651ea2506c78', 'paddy', 10000, '{"english": "Bheden", "hindi": "भेडेन"}'::jsonb, 2150, 2010, 3, 0, 4500, 90),
+    ('b44cc8b8-c43a-5f2b-ab60-d16e9f039379', 'maize', 8000, '{"english": "Sohela", "hindi": "सोहेला"}'::jsonb, 1900, 1820, 2, 12, 3600, 85),
+    ('b42fa539-3e77-587d-a95f-9e99490c8c34', 'wheat', 6000, '{"english": "Bijepur", "hindi": "बिजेपुर"}'::jsonb, null, null, 0, 9, 2400, 80),
+    ('8930c797-2665-51a7-8e94-5862bb2247d0', 'paddy', 10000, '{"english": "Attabira", "hindi": "अटाबिरा"}'::jsonb, 2140, 2010, 2, 6, 3800, 80),
+    ('f37bf1ea-4222-5d43-a362-aaf546108de7', 'maize', 5000, '{"english": "Bhatli", "hindi": "भटली"}'::jsonb, 1920, 1850, 1, 15, 2600, 70)
+on conflict (id) do update set truck_cost_rupees = excluded.truck_cost_rupees, solo_rupees_per_quintal = excluded.solo_rupees_per_quintal;
 
 insert into pool_members (id, pool_id, user_id, quantity_kg, names) values
     ('0a020ccb-cf81-5c18-a027-8b1cc8935035', '36977970-525c-5dce-9526-651ea2506c78', '7dd0fe4f-67a4-5257-9587-45576c9503c2', 1800, '{"english": "Ramesh Sahu", "hindi": "रमेश साहू"}'::jsonb),

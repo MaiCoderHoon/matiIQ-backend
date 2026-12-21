@@ -22,6 +22,13 @@ class Settings(BaseSettings):
     # over quota (429). Empty turns this off.
     gemini_fallback_model: str = "gemini-3.5-flash"
 
+    # Crop Doctor confidence calibration, one temperature per vision model (see
+    # app/services/calibration.py). Above 1 tones down an over-confident model.
+    # 1.25 is a cautious starting value: fit the real ones on labelled photos
+    # with `python -m scripts.calibrate_diagnosis`, then set them here.
+    diagnosis_temperature_gemini: float = 1.25
+    diagnosis_temperature_groq: float = 1.25
+
     # Serves in-memory SAMPLE data instead of Supabase. Never set this by
     # accident: it has to be asked for, so a missing key cannot pass sample
     # prices off as real ones.

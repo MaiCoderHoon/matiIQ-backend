@@ -5,6 +5,7 @@ lean on: a pool member must be a known user, and adding a member updates the
 pool's total (see supabase/migrations/0004_match_app_models.sql).
 """
 
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any
@@ -17,6 +18,12 @@ Row = dict[str, Any]
 
 def _matches(row: Row, column: str, condition: str) -> bool:
     operator, _, target = condition.partition(".")
+    if operator == "ilike":
+        # Case-insensitive; "*" is PostgREST's wildcard.
+        pattern = re.compile(
+            ".*".join(re.escape(part) for part in target.split("*")), re.IGNORECASE
+        )
+        return pattern.fullmatch(str(row.get(column))) is not None
     if operator != "eq":
         raise NotImplementedError(f"filter not supported in memory: {condition}")
     return str(row.get(column)) == target

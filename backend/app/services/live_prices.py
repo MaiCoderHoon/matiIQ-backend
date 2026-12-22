@@ -1,18 +1,17 @@
-"""Today's mandi prices straight from data.gov.in (Agmarknet), cached.
+"""Today's mandi prices from data.gov.in (Agmarknet).
 
-The key stays on the server. Answers are kept for an hour per search, so the
-free quota is not used up by many phones asking the same thing.
+Render cannot get answers from data.gov.in in time, so the daily import
+(scripts/import_prices.py, run by GitHub Actions) copies the prices into the
+live_prices table, and the app reads them from there.
 """
 
-import time
+from datetime import date
 from typing import Any
 
-import httpx
 from pydantic import BaseModel
 
-URL = "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
-CACHE_SECONDS = 3600
-MAX_CACHE_ENTRIES = 200
+from app.db import Database
+
 FILTERS = ("state", "district", "market", "commodity")
 
 
@@ -33,17 +32,6 @@ class LivePrices(BaseModel):
     total: int
 
 
-class PriceSourceError(Exception):
-    """data.gov.in could not be reached or refused the request."""
-
-
-_cache: dict[tuple, tuple[float, LivePrices]] = {}
-
-
-def clear_cache() -> None:
-    _cache.clear()
-
-
 def _number(value: Any) -> int | None:
     try:
         return round(float(value))
@@ -55,68 +43,66 @@ def _text(record: dict[str, Any], name: str) -> str:
     return str(record.get(name) or "").strip()
 
 
-def parse_records(body: dict[str, Any]) -> LivePrices:
-    """Reads a data.gov.in answer. Column names are lower-cased first, because
-    the portal has used both "Modal_Price" and "modal_price"."""
-    prices = []
-    for raw in body.get("records") or []:
+def to_live_rows(records: list[dict[str, Any]], state: str) -> list[dict[str, Any]]:
+    """The rows for live_prices from data.gov.in records. Column names are
+    lower-cased first, because the portal has used both "Modal_Price" and
+    "modal_price". Lines that cannot be read are skipped; a line seen twice
+    keeps the last."""
+    rows: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for raw in records:
         record = {str(k).lower(): v for k, v in raw.items()}
-        prices.append(
-            LivePrice(
-                state=_text(record, "state"),
-                district=_text(record, "district"),
-                market=_text(record, "market"),
-                commodity=_text(record, "commodity"),
-                variety=_text(record, "variety"),
-                arrivalDate=_text(record, "arrival_date"),
-                minPrice=_number(record.get("min_price")),
-                maxPrice=_number(record.get("max_price")),
-                modalPrice=_number(record.get("modal_price")),
+        try:
+            day = date.fromisoformat(
+                "-".join(reversed(_text(record, "arrival_date").split("/")))
             )
-        )
-    return LivePrices(prices=prices, total=int(body.get("total") or len(prices)))
+        except ValueError:
+            continue
+        market, commodity = _text(record, "market"), _text(record, "commodity")
+        if _text(record, "state").lower() != state.lower() or not market or not commodity:
+            continue
+        row = {
+            "state": _text(record, "state"),
+            "district": _text(record, "district"),
+            "market": market,
+            "commodity": commodity,
+            "variety": _text(record, "variety"),
+            "arrival_date": day.isoformat(),
+            "min_price": _number(record.get("min_price")),
+            "max_price": _number(record.get("max_price")),
+            "modal_price": _number(record.get("modal_price")),
+        }
+        rows[(market, commodity, row["variety"], row["arrival_date"])] = row
+    return list(rows.values())
 
 
-async def fetch_live_prices(
-    api_key: str,
+async def load_live_prices(
+    db: Database,
     *,
     state: str | None = None,
     district: str | None = None,
     market: str | None = None,
     commodity: str | None = None,
     limit: int = 50,
-    client: httpx.AsyncClient | None = None,
 ) -> LivePrices:
+    """The stored prices, newest day first. Names match in any letter case."""
     wanted = {"state": state, "district": district, "market": market, "commodity": commodity}
-    key = (*(wanted[name] and wanted[name].lower() for name in FILTERS), limit)
-    hit = _cache.get(key)
-    if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
-        return hit[1]
-
-    params: dict[str, Any] = {"api-key": api_key, "format": "json", "limit": limit}
+    params = {"order": "arrival_date.desc", "limit": str(limit)}
     for name in FILTERS:
         if wanted[name]:
-            params[f"filters[{name}]"] = wanted[name]
-    try:
-        if client is None:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as own:
-                resp = await own.get(URL, params=params)
-        else:
-            resp = await client.get(URL, params=params)
-        if resp.is_error:
-            # Not raise_for_status: its message holds the URL, with the key.
-            raise PriceSourceError(f"data.gov.in returned HTTP {resp.status_code}")
-        result = parse_records(resp.json())
-    except httpx.HTTPError as exc:
-        # The class name (ConnectTimeout, ReadTimeout...) says why. httpx messages
-        # can hold the URL, with the key, so they are not shown.
-        raise PriceSourceError(
-            f"data.gov.in could not be reached ({type(exc).__name__})"
-        ) from exc
-    except ValueError as exc:
-        raise PriceSourceError("data.gov.in sent an unreadable answer") from exc
-
-    if len(_cache) >= MAX_CACHE_ENTRIES:
-        _cache.pop(next(iter(_cache)))
-    _cache[key] = (time.monotonic(), result)
-    return result
+            params[name] = f"ilike.{wanted[name]}"
+    rows = await db.select("live_prices", params=params)
+    prices = [
+        LivePrice(
+            state=row["state"],
+            district=row.get("district") or "",
+            market=row["market"],
+            commodity=row["commodity"],
+            variety=row.get("variety") or "",
+            arrivalDate=date.fromisoformat(str(row["arrival_date"])[:10]).strftime("%d/%m/%Y"),
+            minPrice=_number(row.get("min_price")),
+            maxPrice=_number(row.get("max_price")),
+            modalPrice=_number(row.get("modal_price")),
+        )
+        for row in rows
+    ]
+    return LivePrices(prices=prices, total=len(prices))

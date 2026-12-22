@@ -99,7 +99,7 @@ async def fetch_live_prices(
             params[f"filters[{name}]"] = wanted[name]
     try:
         if client is None:
-            async with httpx.AsyncClient(timeout=20.0) as own:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0)) as own:
                 resp = await own.get(URL, params=params)
         else:
             resp = await client.get(URL, params=params)
@@ -108,7 +108,11 @@ async def fetch_live_prices(
             raise PriceSourceError(f"data.gov.in returned HTTP {resp.status_code}")
         result = parse_records(resp.json())
     except httpx.HTTPError as exc:
-        raise PriceSourceError("data.gov.in could not be reached") from exc
+        # The class name (ConnectTimeout, ReadTimeout...) says why. httpx messages
+        # can hold the URL, with the key, so they are not shown.
+        raise PriceSourceError(
+            f"data.gov.in could not be reached ({type(exc).__name__})"
+        ) from exc
     except ValueError as exc:
         raise PriceSourceError("data.gov.in sent an unreadable answer") from exc
 

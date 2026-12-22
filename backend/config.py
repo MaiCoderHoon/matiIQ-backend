@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     # data.gov.in key, used only by scripts/import_prices.py.
     data_gov_api_key: str | None = None
 
+    # Sarvam text to speech, for /chat/speak. Keep the key on the server.
+    sarvam_api_key: str | None = None
+    sarvam_tts_model: str = "bulbul:v2"
+    sarvam_tts_speaker: str = "anushka"
+
     # Read as text, not a bool, so a stray value means off instead of an error
     # at start-up. Use whatsapp_calling to read it.
     whatsapp_calling_enabled: str = ""

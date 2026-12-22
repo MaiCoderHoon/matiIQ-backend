@@ -1,4 +1,6 @@
-"""Copies today's real mandi prices from data.gov.in (Agmarknet) into Supabase.
+"""Copies today's real mandi prices from data.gov.in (Agmarknet) into Supabase:
+the crop_prices behind the sell advice, and every commodity's live_prices for
+the "Today's mandi prices" screen.
 
 Run from backend/:  python -m scripts.import_prices
 Needs SUPABASE_URL, SUPABASE_KEY and DATA_GOV_API_KEY (free, from data.gov.in).
@@ -17,6 +19,7 @@ from typing import Any
 import httpx
 
 from app.db import SupabaseClient
+from app.services.live_prices import to_live_rows
 from app.services.market import Crop
 from config import settings
 
@@ -78,7 +81,7 @@ def to_price_rows(records: list[dict[str, Any]], state: str = STATE) -> list[dic
     ]
 
 
-async def fetch_records(api_key: str) -> list[dict[str, Any]]:
+async def fetch_records(api_key: str, state: str = STATE) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     async with httpx.AsyncClient(timeout=60.0) as client:
         for _ in range(MAX_PAGES):
@@ -87,6 +90,7 @@ async def fetch_records(api_key: str) -> list[dict[str, Any]]:
                 params={
                     "api-key": api_key,
                     "format": "json",
+                    "filters[state]": state.title(),
                     "limit": PAGE,
                     "offset": len(records),
                 },
@@ -118,9 +122,15 @@ async def main() -> int:
     if records and not rows:
         # A quiet day is possible, a renamed column is too.
         print(f"Nothing matched. Columns: {sorted(records[0])}")
+    live = to_live_rows(records, STATE)
+    print(f"{len(live)} lines for the live prices screen")
+    db = SupabaseClient(settings.supabase_url, settings.supabase_key)
     if rows:
-        db = SupabaseClient(settings.supabase_url, settings.supabase_key)
         await db.upsert("crop_prices", rows, on_conflict="crop,mandi,date")
+    if live:
+        await db.upsert(
+            "live_prices", live, on_conflict="market,commodity,variety,arrival_date"
+        )
     return 0
 
 

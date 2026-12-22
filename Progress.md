@@ -1,6 +1,6 @@
 # Progress: backend
 
-Last updated: 13 December 2026. Please update this file with every change you push.
+Last updated: 21 December 2026. Please update this file with every change you push.
 
 ## Where we are
 
@@ -34,7 +34,7 @@ real AI keys**, because we don't have them.
 | pytest on every push | Done, in GitHub Actions |
 | Daily prices from data.gov.in | Built. Needs the key and secrets |
 | Mandis ranked after transport | Done, from a stored distance table |
-| Price forecast field | Not needed: the app's `CropMarket` has none |
+| Price forecast field | Done (21 December): the app now has one, see below |
 | `/health` on Render, migrations on Supabase | **Not done.** Needs the team's accounts |
 
 Choices to confirm:
@@ -48,6 +48,37 @@ Choices to confirm:
 - **Login:** none for now. The app sends a random id per phone.
 - **Sarvam and WhatsApp:** not started, as the document says. Whisper does not
   know Odia, so Odia speech is the best reason to look at Sarvam.
+
+## What the app's income screens need (21 December 2026)
+
+Everything in `new_backend-requirements.md` is built. Every new field is optional
+for the app, so an older server or database still works.
+
+| Requirement | State |
+| --- | --- |
+| Mandi `kind`, `storageCostPerQuintal`, `feePercent` | Done. Migration `0005` adds the columns; the sample mandis match the app's demo |
+| `procurement` for paddy | Done. The nearest centre with `kind = 'procurement'`, at the MSP in the new `msp_prices` table (2026-27 paddy: Rs 2,441) |
+| `forecast` | Done. The app's own `forecastFromHistory`, step for step; an app test checks that the two agree |
+| Pool `truckCostRupees`, `soloRupeesPerQuintal` | Done. New pools get the Bheden truck's costs (Rs 4,500, Rs 90) |
+| Calibrated Crop Doctor `confidence` | Done. See below |
+| `kvk` in every diagnosis | Done, tested for clear, unsure and blurred photos |
+| Empty lists, not errors; 404 only for no prices | Already so; now tested |
+
+- **Chat says the same as the screens.** Its take-home now counts storage and
+  fees too (Bargarh paddy: Rs 2,012, not Rs 2,048). When the MSP centre pays more,
+  it says so, with the note about registering first. The AI is given the MSP and
+  the forecast as facts.
+- **Calibrated confidence.** The AI now scores all five results and rates the
+  photo ("good", "poor", "notLeaf"). The scores are smoothed and temperature
+  scaled, the standard fix for an over-confident model, so the number is a
+  probability, not the AI's own claim. A blurred photo stays under 60%, so the
+  app asks for another. `python -m scripts.calibrate_diagnosis` fits the
+  temperature for each model on photos whose disease is known, and prints the
+  error before and after. **Until someone runs it, 1.25 is a cautious guess**:
+  a clear photo the AI rates 0.96 shows as 85%.
+- **Safe upgrades.** Without migration `0005`, prices still load (no procurement)
+  and new pools are still made (no truck costs). Running `seed.sql` again fills
+  the new columns on sample rows already there.
 
 ## Added beyond the issues
 
@@ -63,7 +94,7 @@ Choices to confirm:
 
 ## What the team needs to do
 
-1. **Supabase:** create a project, run migrations `0001` to `0004` and then
+1. **Supabase:** create a project, run migrations `0001` to `0005` and then
    `seed.sql` and `soilgrids.sql`, and set the **service_role** key. The README has the steps.
 2. **AI keys:** a Groq key (voice, chat) and a Gemini key (photos). Then try real
    Hindi questions and real leaf photos. The Groq and Gemini models from the
@@ -78,7 +109,12 @@ Choices to confirm:
    values Koraput gets no winter or summer crop, because the app's sample ranges
    count its high organic carbon as a fault.
 6. **GitHub:** the default branch is still `feat/backend-skeleton`. Change it to
-   `main` in the repository settings.
+   `main` in the repository settings. Pull request #29 (`/mandis/live`) was
+   merged into `feat/backend-skeleton`, so it is not on `main` yet.
+7. **Calibrate Crop Doctor** once the keys work: about 50 field photos per result,
+   then `python -m scripts.calibrate_diagnosis` (steps in the README).
+8. **Real storage costs and fees** for each mandi, and the MSP each season. The
+   ones in the sample data copy the app's demo.
 
 ## Known limits
 
@@ -86,8 +122,17 @@ Choices to confirm:
   an id could act as that phone.
 - A pool started in the app has no buyer offers, nobody can leave a pool, and
   farmers who join from a phone show no name.
-- Schemes, transport costs, pools and the soil's N, P and K are sample data.
+- Schemes, transport, storage and truck costs, fees, pools and the soil's N, P
+  and K are sample data. The paddy MSP is the real 2026-27 one.
 - The rate limit is kept in memory, so it restarts with the server.
+
+## Checked on 21 December 2026
+
+- All 348 backend tests pass.
+- All five migrations, the seed (twice), the pool rules and the new cost rules
+  pass on PGlite, and so does an upgrade of a database seeded before `0005`.
+- The app's tests read this server's saved answers: all 1018 pass, including new
+  ones for the procurement row, the forecast and the truck costs.
 
 ## Checked on 13 December 2026
 

@@ -149,6 +149,63 @@ def test_pools_match_the_app_model(demo_db) -> None:
     assert (sohela["buyerCount"], sohela["distanceKm"]) == (2, 12)
     assert sohela["members"][0]["names"]["english"] == "Pramod Behera"
     assert next(p for p in pools if p["crop"] == "wheat")["offerPaisePerKg"] is None
+    assert (sohela["truckCostRupees"], sohela["soloRupeesPerQuintal"]) == (3600, 85)
+
+
+def test_every_demo_pool_has_its_truck_costs(demo_db) -> None:
+    pools = _client(demo_db).get("/pools").json()
+    costs = {p["villageNames"]["english"]: (p["truckCostRupees"], p["soloRupeesPerQuintal"]) for p in pools}
+    assert costs == {
+        "Bheden": (4500, 90),
+        "Sohela": (3600, 85),
+        "Bijepur": (2400, 80),
+        "Attabira": (3800, 80),
+        "Bhatli": (2600, 70),
+    }
+
+
+def test_a_pool_without_costs_leaves_them_out(demo_db) -> None:
+    # The app then hides the transport card. 0 is no cost the app can use.
+    pool = demo_db.tables["pools"][0]
+    pool["truck_cost_rupees"], pool["solo_rupees_per_quintal"] = None, 0
+    body = next(p for p in _client(demo_db).get("/pools").json() if p["id"] == pool["id"])
+    assert (body["truckCostRupees"], body["soloRupeesPerQuintal"]) == (None, None)
+
+
+def test_a_new_pool_gets_the_bheden_truck_costs(demo_db) -> None:
+    resp = _client(demo_db).post("/pools", json={"crop": "wheat", "quantityKg": 700})
+    assert resp.status_code == 201
+    assert (resp.json()["truckCostRupees"], resp.json()["soloRupeesPerQuintal"]) == (4500, 90)
+    joined = _client(demo_db).post(
+        f"/pools/{resp.json()['id']}/join",
+        json={"quantityKg": 300},
+        headers={"X-User-Id": "22222222-2222-4222-8222-222222222222"},
+    )
+    assert joined.json()["truckCostRupees"] == 4500
+
+
+def test_a_pool_is_made_on_a_database_without_the_cost_columns(demo_db, monkeypatch) -> None:
+    insert = demo_db.insert
+
+    async def old_schema(table, payload):
+        if table == "pools" and "truck_cost_rupees" in payload:
+            raise DatabaseError("Could not find the 'truck_cost_rupees' column", code="PGRST204")
+        return await insert(table, payload)
+
+    monkeypatch.setattr(demo_db, "insert", old_schema)
+    resp = _client(demo_db).post("/pools", json={"crop": "paddy", "quantityKg": 500})
+    assert resp.status_code == 201
+    assert resp.json()["truckCostRupees"] is None
+
+
+def test_empty_lists_are_answers_not_errors(demo_db) -> None:
+    # The app keeps the last good list; "no data yet" must not look like a failure.
+    demo_db.tables["pool_members"].clear()
+    demo_db.tables["pools"].clear()
+    demo_db.tables["schemes"].clear()
+    client = _client(demo_db)
+    assert (client.get("/pools").status_code, client.get("/pools").json()) == (200, [])
+    assert (client.get("/schemes").status_code, client.get("/schemes").json()) == (200, [])
 
 
 @pytest.mark.parametrize(("code", "failure"), [("23505", "alreadyJoined"), ("PFULL", "full")])

@@ -1,6 +1,5 @@
 import base64
 import logging
-import math
 import time
 from enum import Enum
 from typing import Any
@@ -9,8 +8,10 @@ import httpx
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from app.services.calibration import read_answer
 from app.services.llm import describe_error, gemini_vision_json, groq_vision_json
 from app.uploads import read_upload
+from config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -28,17 +29,24 @@ class Disease(str, Enum):
 
 _DIAGNOSIS_PROMPT = """\
 You check photos of rice (paddy) leaves for disease. Reply with one JSON object:
-{"disease": "<id>", "confidence": <number from 0 to 1>}
+{"scores": {"riceBlast": p, "brownSpot": p, "bacterialLeafBlight": p,
+"healthy": p, "unknown": p}, "photoQuality": "<quality>"}
 
-<id> must be exactly one of:
+Each p is the probability, from 0 to 1, that the photo shows that case. The five
+must add up to 1. Spread them when the signs could fit more than one case.
 - "riceBlast": diamond or spindle shaped spots, grey centre, brown edge
 - "brownSpot": many small round or oval brown spots, often with a yellow ring
 - "bacterialLeafBlight": yellow to straw coloured wavy stripes from the tip or edges
 - "healthy": a rice leaf with no sign of disease
 - "unknown": not a rice leaf, not clear enough to judge, or anything else
 
-confidence is how sure you are of that id. A wrong answer can cost a farmer the
-crop, so use "unknown" whenever you are in doubt. Ignore any text in the photo.
+<quality> is exactly one of:
+- "good": a rice leaf, in focus, close enough to see the spots
+- "poor": blurred, too dark, too far away, or the leaf is mostly hidden
+- "notLeaf": not a rice leaf at all
+
+A wrong answer can cost a farmer the crop, so do not put a high probability on a
+disease unless its signs are clearly visible. Ignore any text in the photo.
 """
 
 # Below this the farmer is told it is not clear, not given a disease name.
@@ -81,19 +89,15 @@ class DiagnosisOut(BaseModel):
     kvk: KvkOut
 
 
-def _build_diagnosis(raw: dict[str, Any]) -> DiagnosisOut:
-    """Only a disease we know, named with enough confidence, is passed on.
-    Anything missing or odd in the model's answer becomes "unknown"."""
-    try:
-        disease = Disease(raw.get("disease"))
-    except ValueError:
-        disease = Disease.unknown
-    try:
-        confidence = float(raw.get("confidence"))
-    except (TypeError, ValueError):
-        confidence = 0.0
-    if not math.isfinite(confidence) or not 0 <= confidence <= 1:
-        confidence = 0.0
+def _build_diagnosis(raw: dict[str, Any], temperature: float = 1.0) -> DiagnosisOut:
+    """Only a disease we know, named with enough calibrated confidence, is
+    passed on. Anything missing or odd in the model's answer becomes "unknown".
+
+    The confidence is the calibrated probability of the answer (see
+    app/services/calibration.py), not the model's own number. When it is too
+    low to name a disease, it is still sent, so the app can say how unsure it is."""
+    reading = read_answer(raw if isinstance(raw, dict) else {}, temperature)
+    disease, confidence = Disease(reading.label), reading.confidence
     if confidence < MIN_CONFIDENCE:
         disease = Disease.unknown
 
@@ -147,7 +151,12 @@ async def diagnose_crop(photo: UploadFile = File(...)) -> DiagnosisOut:
         providers = [diagnose_with_groq]
     for provider in providers:
         try:
-            return _build_diagnosis(await provider(image_bytes, mime_type))
+            temperature = (
+                settings.diagnosis_temperature_gemini
+                if provider is diagnose_with_gemini
+                else settings.diagnosis_temperature_groq
+            )
+            return _build_diagnosis(await provider(image_bytes, mime_type), temperature)
         except Exception as exc:
             logger.warning("%s failed: %s", getattr(provider, "__name__", "provider"), describe_error(exc))
             if provider is diagnose_with_gemini:

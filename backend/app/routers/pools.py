@@ -18,7 +18,14 @@ DEFAULT_USER_ID = "00000000-0000-0000-0000-000000000001"
 _INVALID_TEXT = "22P02"
 _UNIQUE_VIOLATION = "23505"
 _POOL_FULL = "PFULL"
+# PostgREST: a column the table does not have.
+_UNKNOWN_COLUMN = "PGRST204"
 DEFAULT_VILLAGE_NAMES = {"english": "Bheden", "hindi": "भेडेन"}
+# A new pool starts in Bheden with one full truck, so it gets the costs of the
+# Bheden paddy pool, the same as in the app's demo. SAMPLE VALUES: a pool's real
+# hire comes from the transporter once a buyer is found.
+NEW_POOL_TRUCK_COST_RUPEES = 4500
+NEW_POOL_SOLO_RUPEES_PER_QUINTAL = 90
 
 
 class PoolJoinFailure(str, Enum):
@@ -70,6 +77,12 @@ class PoolOut(BaseModel):
     mandiPaisePerKg: int | None = None
     buyerCount: int = 0
     distanceKm: int = 0
+    # Hire of the whole truck to the buyer, in rupees. The app splits it by
+    # weight over the full truck. Without it, or [soloRupeesPerQuintal], the
+    # app hides the transport card.
+    truckCostRupees: int | None = None
+    # What one farmer pays alone to carry a quintal to the nearest mandi.
+    soloRupeesPerQuintal: int | None = None
     members: list[PoolMemberOut]
 
 
@@ -148,8 +161,19 @@ def _to_pool_out(
         mandiPaisePerKg=pool_row.get("mandi_paise_per_kg"),
         buyerCount=int(pool_row.get("buyer_count") or 0),
         distanceKm=int(pool_row.get("distance_km") or 0),
+        truckCostRupees=_positive_int(pool_row.get("truck_cost_rupees")),
+        soloRupeesPerQuintal=_positive_int(pool_row.get("solo_rupees_per_quintal")),
         members=members,
     )
+
+
+def _positive_int(value: Any) -> int | None:
+    """A cost the app can use, or None: the app refuses 0 or less."""
+    try:
+        number = round(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if number > 0 else None
 
 
 async def _load_pool_members(
@@ -230,15 +254,22 @@ async def create_pool(
     initial_kg = min(body.quantityKg, NEW_POOL_TARGET_KG)
     # First, so a failure here does not leave a pool with nobody in it.
     await _ensure_user(db, current_user_id)
-    pool_row = (
-        await db.insert(
-            "pools",
-            {
-                "crop": body.crop.value,
-                "target_kg": NEW_POOL_TARGET_KG,
-                "village_names": DEFAULT_VILLAGE_NAMES,
-            },
-        )
-    )[0]
+    new_pool = {
+        "crop": body.crop.value,
+        "target_kg": NEW_POOL_TARGET_KG,
+        "village_names": DEFAULT_VILLAGE_NAMES,
+    }
+    costs = {
+        "truck_cost_rupees": NEW_POOL_TRUCK_COST_RUPEES,
+        "solo_rupees_per_quintal": NEW_POOL_SOLO_RUPEES_PER_QUINTAL,
+    }
+    try:
+        pool_row = (await db.insert("pools", {**new_pool, **costs}))[0]
+    except DatabaseError as exc:
+        # A database without migration 0005 has no cost columns. The pool is
+        # still made; the app then hides its transport card.
+        if exc.code != _UNKNOWN_COLUMN:
+            raise
+        pool_row = (await db.insert("pools", new_pool))[0]
     member = await _add_member(db, str(pool_row["id"]), current_user_id, initial_kg)
     return _to_pool_out(pool_row, [member], current_user_id)

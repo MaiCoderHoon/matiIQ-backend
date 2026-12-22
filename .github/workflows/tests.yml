@@ -48,3 +48,5 @@ jobs:
           done
       - name: Check the pool rules
         run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/pool_rules.sql
+      - name: Check the mandi and truck costs
+        run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/cost_rules.sql

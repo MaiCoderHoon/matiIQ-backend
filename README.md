@@ -37,8 +37,8 @@ own address instead.
 | --- | --- | --- |
 | `GET /health` | Liveness check | |
 | `GET /status` | Where the data comes from, and which AI keys are set | |
-| `GET /mandis/prices?crop=` | Price history and nearby mandis for `paddy`, `wheat` or `maize` | database |
-| `GET /pools` | Every village pool with its members | database |
+| `GET /mandis/prices?crop=` | Price history, nearby mandis with their storage and fees, the MSP procurement centre, and a 7-day forecast, for `paddy`, `wheat` or `maize` | database |
+| `GET /pools` | Every village pool with its members and truck costs | database |
 | `POST /pools/{id}/join` | Join a pool: `{"quantityKg": 200}` | database |
 | `POST /pools` | Start a pool: `{"crop": "paddy", "quantityKg": 200}` | database |
 | `GET /soil/profile?district=` | Soil of `bargarh`, `sambalpur` or `koraput` | database |
@@ -59,6 +59,26 @@ is "you". It is not a login: there is no sign in yet.
 Every error is `{"error": "<short code>", "message": "<plain text>"}` with the
 right HTTP status. A refused join uses the app's own reasons as the code:
 `notFound`, `full`, `alreadyJoined` or `invalidQuantity`.
+
+The app saves the last good answer of `/mandis/prices`, `/pools` and `/schemes`
+and shows it when the server cannot be reached. So "no data yet" is never an
+error: `/pools` and `/schemes` answer an empty list, and `/mandis/prices`
+answers 404 only for a crop with no prices at all.
+
+### Take-home price, procurement and forecast
+
+Every mandi has `kind` (`market` or `procurement`), `storageCostPerQuintal` and
+`feePercent`. The app works out take-home as price - distanceKm x
+transportCostPerKm - storageCostPerQuintal - price x feePercent / 100, and the
+chat uses the same sum. `procurement` is the nearest government centre paying
+the minimum support price (from the `msp_prices` table; only paddy has one in
+the sample data), or `null`. `forecast` is `{expected, low, high, horizonDays}`
+at the reference mandi, a 90% range worked out exactly as the app's own
+`forecastFromHistory`, or `null` with fewer than 8 days of prices.
+
+Each pool has `truckCostRupees` and `soloRupeesPerQuintal`, or `null` when they
+are not known; the app then hides its transport card. A new pool starts with
+the Bheden truck's costs.
 
 Each IP address may make 60 requests a minute, and 6 a minute to each route that
 uses AI (`/diagnose`, `/chat/voice` and `/chat/text`). Both can be changed with
@@ -81,8 +101,11 @@ A farmer may act on what this says, so:
   or with a spray dose, is thrown away. The same facts are then said in fixed
   sentences, which is also what happens when no AI can be reached.
 - **Crop Doctor** lets the AI pick from a short list of results and nothing else.
-  Below 60% confidence the answer is "not clear". The spray and the KVK number
-  come from this code, never from the AI.
+  The AI scores every result and rates the photo; the score is then calibrated
+  (`app/services/calibration.py`), so the confidence is a real probability, not
+  the AI's own number. A blurred photo is held under 60%. Below 60% the answer
+  is "not clear". The spray and the KVK number come from this code, never from
+  the AI, and the KVK comes with every answer.
 - **Crop suggestions** use no AI at all. The soil score uses the app's own rules,
   and a crop goes last when the week is too hot or cold for it (limits from FAO
   EcoCrop). Heavy rain on the way says to wait before sowing.
@@ -91,7 +114,7 @@ A farmer may act on what this says, so:
 
 1. Make a project on [Supabase](https://supabase.com).
 2. In its SQL editor run the files in `supabase/migrations/` in order, `0001` to
-   `0004`. Run `supabase/seed.sql` too if you want the sample data, and then
+   `0005`. Run `supabase/seed.sql` too if you want the sample data, and then
    `supabase/soilgrids.sql` for real soil pH, carbon and texture.
 3. In `backend/.env` set `SUPABASE_URL` and `SUPABASE_KEY`, and delete the
    `DEMO_DATA` line. Use the **service_role** (secret) key: every table is
@@ -112,6 +135,24 @@ that once the repository has the secrets `SUPABASE_URL`, `SUPABASE_KEY` and
 
 A mandi is ranked in the app only when it has a row in `mandis` with its
 distance and transport cost, because those decide where a farmer keeps the most.
+Its `storage_cost_per_quintal` and `fee_percent` start at 0: fill them in for a
+true take-home. Mark a government purchase centre with `kind = 'procurement'`
+and put the season's MSP in `msp_prices`.
+
+## Calibrate Crop Doctor
+
+The confidence starts from a cautious guess (`DIAGNOSIS_TEMPERATURE_*` = 1.25).
+To measure it, put photos whose disease is known in one folder per result
+(`riceBlast`, `brownSpot`, `bacterialLeafBlight`, `healthy`, `unknown`; the
+folder names of the public rice leaf datasets work too), then run, from
+`backend/`:
+
+    python -m scripts.calibrate_diagnosis photos --provider gemini
+    python -m scripts.calibrate_diagnosis photos --provider groq
+
+It prints how often the model is right, the calibration error before and after,
+and the `DIAGNOSIS_TEMPERATURE_...` line to set in `.env` and on Render. Answers
+are saved next to the photos, so a stopped run carries on and a rerun is free.
 
 ## Soil data
 

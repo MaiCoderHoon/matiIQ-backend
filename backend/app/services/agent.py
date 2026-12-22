@@ -28,8 +28,10 @@ from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
     Crop,
     CropMarket,
+    MandiQuote,
     load_market,
     rank_by_net_price,
+    round_half_up,
     sell_verdict,
 )
 from app.services.weather import fetch_open_meteo
@@ -124,7 +126,12 @@ Use ONLY the facts below. Rules:
   not in the facts. Do not do sums with them. If the facts do not answer the
   question, say you do not have that information.
 - Advice to sell or hold must match "verdict" in the facts, with its reason.
-  "best_mandis" is ranked by what is left after transport.
+  "best_mandis" is ranked by "take_home": what the farmer keeps per quintal
+  after transport, storage and market fees.
+- "government_procurement", when there, is the government centre paying the
+  minimum support price (MSP). If its "take_home" is higher, say so, and that
+  the farmer must register first and payment can take a few days.
+- "forecast_7_days" is a rough range for the price a week ahead, not a promise.
 - When asked what to grow, name only crops from "suggested_crops", and tell the
   farmer to get their soil tested at the KVK before sowing.
 - Fertilizer amounts, water levels and pest limits may come only from
@@ -291,12 +298,25 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
                             "mandi": q.mandi.names,
                             "price": q.price,
                             "distance_km": q.mandi.distanceKm,
-                            "left_after_transport": round(q.net_price),
+                            "take_home": round_half_up(q.net_price),
                         }
                         for q in rank_by_net_price(market.quotes)[:3]
                     ],
                 }
             )
+            entry = result["markets"][-1]
+            if market.procurement:
+                entry["government_procurement"] = {
+                    "msp": market.procurement.price,
+                    "distance_km": market.procurement.mandi.distanceKm,
+                    "take_home": round_half_up(market.procurement.net_price),
+                }
+            if market.forecast:
+                entry["forecast_7_days"] = {
+                    "expected": market.forecast.expected,
+                    "low": market.forecast.low,
+                    "high": market.forecast.high,
+                }
     if facts.weather:
         daily = facts.weather.get("daily") or {}
         result["weather"] = {
@@ -595,7 +615,8 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
 
 
 def _rupees(amount: float) -> str:
-    return f"₹{round(amount):,}"
+    # Halves round up, as in the app, so both say the same rupee.
+    return f"₹{round_half_up(amount):,}"
 
 
 def _name(names: dict[str, str], language: str) -> str:
@@ -611,14 +632,39 @@ def _market_sentence(market: CropMarket, language: str) -> str:
         else f"{crop} is {price} per quintal at {mandi} mandi."
     )
     ranked = rank_by_net_price(market.quotes)
-    if not ranked:
-        return text
-    best = ranked[0]
-    place, net, km = _name(best.mandi.names, language), _rupees(best.net_price), best.mandi.distanceKm
-    return text + (
-        f" ढुलाई का खर्च निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा: {net} प्रति क्विंटल, {km} किमी दूर।"
-        if language == "hi"
-        else f" After transport you keep the most at {place}: {net} per quintal, {km} km away."
+    if ranked:
+        best = ranked[0]
+        place, net, km = (
+            _name(best.mandi.names, language),
+            _rupees(best.net_price),
+            best.mandi.distanceKm,
+        )
+        text += (
+            f" ढुलाई, भंडारण और मंडी शुल्क निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा:"
+            f" {net} प्रति क्विंटल, {km} किमी दूर।"
+            if language == "hi"
+            else f" After transport, storage and fees you keep the most at {place}:"
+            f" {net} per quintal, {km} km away."
+        )
+    if market.procurement and (
+        not ranked or market.procurement.net_price > ranked[0].net_price
+    ):
+        text += " " + _procurement_sentence(market.procurement, language)
+    return text
+
+
+def _procurement_sentence(quote: MandiQuote, language: str) -> str:
+    """The government's MSP purchase, for when it beats every mandi."""
+    msp, net, km = _rupees(quote.price), _rupees(quote.net_price), quote.mandi.distanceKm
+    if language == "hi":
+        return (
+            f"सरकारी खरीद केंद्र एमएसपी {msp} देता है, ढुलाई के बाद {net} प्रति क्विंटल बचेंगे,"
+            f" {km} किमी दूर। पहले पंजीकरण कराना होता है और भुगतान में कुछ दिन लग सकते हैं।"
+        )
+    return (
+        f"The government procurement centre pays the MSP of {msp}, so you keep {net}"
+        f" per quintal after transport, {km} km away. You must register first, and"
+        " payment can take a few days."
     )
 
 

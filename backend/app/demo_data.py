@@ -24,14 +24,31 @@ def _names(english: str, hindi: str) -> dict[str, str]:
     return {"english": english, "hindi": hindi}
 
 
-# name, hindi, district, km, rupees per quintal per km
+# name, hindi, district, km, rupees per quintal per km, storage rupees per
+# quintal, fees in percent of the price
 _MANDIS = [
-    ("Attabira", "अटाबिरा", "bargarh", 18, 1.0),
-    ("Bargarh", "बरगढ़", "bargarh", 42, 1.0),
-    ("Padampur", "पद्मपुर", "bargarh", 64, 1.25),
-    ("Sambalpur", "संबलपुर", "sambalpur", 80, 1.25),
-    ("Jharsuguda", "झारसुगुड़ा", "jharsuguda", 96, 1.5),
+    ("Attabira", "अटाबिरा", "bargarh", 18, 1.0, 3, 1.5),
+    ("Bargarh", "बरगढ़", "bargarh", 42, 1.0, 5, 1.5),
+    ("Padampur", "पद्मपुर", "bargarh", 64, 1.25, 8, 1.5),
+    ("Sambalpur", "संबलपुर", "sambalpur", 80, 1.25, 10, 1.5),
+    ("Jharsuguda", "झारसुगुड़ा", "jharsuguda", 96, 1.5, 12, 1.5),
 ]
+
+# The government procurement centre near Bheden, as in the app's demo. It pays
+# the minimum support price (MSP), charges no market fee, and the farmer
+# registers first; payment can take a few days.
+_PROCUREMENT = {
+    "name": "Bargarh procurement centre",
+    "district": "bargarh",
+    "names": _names("Government procurement (MSP)", "सरकारी खरीद (एमएसपी)"),
+    "distance_km": 12,
+    "transport_cost_per_km": 1.0,
+}
+
+# Real MSPs, rupees per quintal. Paddy (common) for kharif 2026-27, Cabinet
+# decision of 13 May 2026, the number the app uses. Only paddy is bought near
+# Bheden, so wheat and maize have none here.
+_MSP = [("paddy", "2026-27", 2441)]
 
 # Bargarh prices, one a day, oldest first, today last.
 _HISTORY = {
@@ -58,10 +75,11 @@ _TODAY = {
     "maize": {"Attabira": 1845, "Padampur": 1875, "Sambalpur": 1890, "Jharsuguda": 1900},
 }
 
-# crop, village, hindi, target kg, offer paise, mandi paise, buyers, km, members
+# crop, village, hindi, target kg, offer paise, mandi paise, buyers, km,
+# truck hire in rupees, rupees a quintal to carry it alone, members
 _POOLS = [
     (
-        "paddy", "Bheden", "भेडेन", 10000, 2150, 2010, 3, 0,
+        "paddy", "Bheden", "भेडेन", 10000, 2150, 2010, 3, 0, 4500, 90,
         [
             (1800, "Ramesh Sahu", "रमेश साहू"),
             (1200, "Sunita Bhoi", "सुनीता भोई"),
@@ -71,7 +89,7 @@ _POOLS = [
         ],
     ),
     (
-        "maize", "Sohela", "सोहेला", 8000, 1900, 1820, 2, 12,
+        "maize", "Sohela", "सोहेला", 8000, 1900, 1820, 2, 12, 3600, 85,
         [
             (1400, "Pramod Behera", "प्रमोद बेहरा"),
             (900, "Gita Naik", "गीता नाइक"),
@@ -80,7 +98,7 @@ _POOLS = [
         ],
     ),
     (
-        "wheat", "Bijepur", "बिजेपुर", 6000, None, None, 0, 9,
+        "wheat", "Bijepur", "बिजेपुर", 6000, None, None, 0, 9, 2400, 80,
         [
             (800, "Harihar Panda", "हरिहर पंडा"),
             (600, "Rina Meher", "रीना मेहर"),
@@ -88,7 +106,7 @@ _POOLS = [
         ],
     ),
     (
-        "paddy", "Attabira", "अटाबिरा", 10000, 2140, 2010, 2, 6,
+        "paddy", "Attabira", "अटाबिरा", 10000, 2140, 2010, 2, 6, 3800, 80,
         [
             (3200, "Surendra Barik", "सुरेंद्र बारिक"),
             (2600, "Kamala Dash", "कमला दास"),
@@ -97,7 +115,7 @@ _POOLS = [
         ],
     ),
     (
-        "maize", "Bhatli", "भटली", 5000, 1920, 1850, 1, 15,
+        "maize", "Bhatli", "भटली", 5000, 1920, 1850, 1, 15, 2600, 70,
         [
             (1500, "Pitambar Das", "पीतांबर दास"),
             (1200, "Basanti Nag", "बसंती नाग"),
@@ -174,7 +192,7 @@ def demo_tables() -> dict[str, list[Row]]:
     dated back from today."""
     today = date.today()
     now = datetime.now(timezone.utc)
-    district_of = {name: district for name, _, district, _, _ in _MANDIS}
+    district_of = {name: district for name, _, district, *_ in _MANDIS}
 
     def price(crop: str, mandi: str, rupees: int, days_ago: int) -> Row:
         return {
@@ -199,7 +217,9 @@ def demo_tables() -> dict[str, list[Row]]:
     users: list[Row] = []
     pools: list[Row] = []
     members: list[Row] = []
-    for n, (crop, en, hi, target, offer, mandi, buyers, km, lots) in enumerate(_POOLS):
+    for n, (crop, en, hi, target, offer, mandi, buyers, km, truck, solo, lots) in enumerate(
+        _POOLS
+    ):
         pool_id = _id(f"pool/{crop}/{en}")
         total = sum(kg for kg, _, _ in lots)
         pools.append(
@@ -214,6 +234,8 @@ def demo_tables() -> dict[str, list[Row]]:
                 "mandi_paise_per_kg": mandi,
                 "buyer_count": buyers,
                 "distance_km": km,
+                "truck_cost_rupees": truck,
+                "solo_rupees_per_quintal": solo,
                 "created_at": (now - timedelta(hours=n + 1)).isoformat(),
             }
         )
@@ -239,8 +261,24 @@ def demo_tables() -> dict[str, list[Row]]:
                 "names": _names(name, hindi),
                 "distance_km": km,
                 "transport_cost_per_km": cost,
+                "kind": "market",
+                "storage_cost_per_quintal": storage,
+                "fee_percent": fee,
             }
-            for name, hindi, district, km, cost in _MANDIS
+            for name, hindi, district, km, cost, storage, fee in _MANDIS
+        ]
+        + [
+            {
+                "id": _id(f"mandi/{_PROCUREMENT['name']}"),
+                **_PROCUREMENT,
+                "kind": "procurement",
+                "storage_cost_per_quintal": 0,
+                "fee_percent": 0,
+            }
+        ],
+        "msp_prices": [
+            {"crop": crop, "season": season, "price_per_quintal": price}
+            for crop, season, price in _MSP
         ],
         "crop_prices": prices,
         "users": users,

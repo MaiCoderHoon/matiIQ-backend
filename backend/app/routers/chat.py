@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from app.db import Database, get_optional_db
 from app.districts import find_district
 from app.services import agent
+from app.services.tts import TTSUnavailableError, synthesize
 from app.services.llm import describe_error, transcribe_audio
 from app.services.market import Crop
 from app.uploads import read_upload
@@ -34,6 +35,17 @@ class ChatOut(BaseModel):
     provider: str
     # The crop whose price card belongs under the answer, if any.
     verdictCrop: Crop | None = None
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+    language: Language = "en"
+
+
+class SpeakOut(BaseModel):
+    # Base64 of the audio file. Decode it and play it.
+    audioBase64: str
+    mime: str
 
 
 class VoiceChatOut(ChatOut):
@@ -98,3 +110,16 @@ async def voice_chat(
         provider=reply.provider,
         verdictCrop=reply.verdict_crop,
     )
+
+
+@router.post("/speak", response_model=SpeakOut)
+async def speak(body: SpeakIn) -> SpeakOut:
+    """Read a reply aloud with Sarvam. On 503 the app keeps showing the text."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="The text is empty")
+    try:
+        speech = await synthesize(text, body.language)
+    except TTSUnavailableError as exc:
+        raise HTTPException(status_code=503, detail="Speech service unavailable") from exc
+    return SpeakOut(audioBase64=speech.audio_base64, mime=speech.mime)

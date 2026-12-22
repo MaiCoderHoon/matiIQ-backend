@@ -28,7 +28,7 @@ def status() -> dict[str, str | bool]:
 
 rate_limiter = RateLimiter(max_requests=settings.rate_limit_per_minute)
 ai_rate_limiter = RateLimiter(max_requests=settings.ai_rate_limit_per_minute)
-AI_PATHS = frozenset({"/diagnose", "/chat/voice", "/chat/text"})
+AI_PATHS = frozenset({"/diagnose", "/chat/voice", "/chat/text", "/chat/speak"})
 
 app = FastAPI(title="BhoomiIQ Backend")
 app.add_middleware(

@@ -27,7 +27,7 @@ def _reset_limits() -> None:
 @pytest.fixture(autouse=True)
 def _reset_app_state(monkeypatch):
     # A developer's own .env must not send the tests to real services.
-    for name in ("supabase_url", "supabase_key", "groq_api_key", "gemini_api_key"):
+    for name in ("supabase_url", "supabase_key", "groq_api_key", "gemini_api_key", "sarvam_api_key"):
         monkeypatch.setattr(settings, name, None)
     monkeypatch.setattr(settings, "demo_data", False)
     monkeypatch.setattr(settings, "whatsapp_calling_enabled", "")

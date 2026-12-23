@@ -1,9 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.db import Database, get_db
-from app.services.live_prices import LivePrices, PriceSourceError, fetch_live_prices
+from app.services.live_prices import LivePrices, load_live_prices
 from app.services.market import Crop, CropMarket, load_market
-from config import settings
 
 router = APIRouter(prefix="/mandis", tags=["mandis"])
 
@@ -27,18 +26,9 @@ async def get_live_prices(
     market: str | None = Query(None, max_length=60),
     commodity: str | None = Query(None, max_length=60),
     limit: int = Query(50, ge=1, le=200),
+    db: Database = Depends(get_db),
 ) -> LivePrices:
-    """Today's prices from data.gov.in, kept for an hour per search."""
-    if not settings.data_gov_api_key:
-        raise HTTPException(status_code=503, detail="Live prices are not set up on this server")
-    try:
-        return await fetch_live_prices(
-            settings.data_gov_api_key,
-            state=state,
-            district=district,
-            market=market,
-            commodity=commodity,
-            limit=limit,
-        )
-    except PriceSourceError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    """Today's prices from data.gov.in, as the daily import last stored them."""
+    return await load_live_prices(
+        db, state=state, district=district, market=market, commodity=commodity, limit=limit
+    )

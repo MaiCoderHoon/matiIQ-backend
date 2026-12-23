@@ -27,6 +27,10 @@ URL = "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
 STATE = "odisha"
 PAGE = 1000
 MAX_PAGES = 60
+# data.gov.in is slow to answer some requests. Each try waits this long, and a
+# timeout is tried again up to ATTEMPTS times.
+TIMEOUT_SECONDS = 150.0
+ATTEMPTS = 3
 
 # How each crop's commodity name starts, in lower case. "Paddy(Common)" and
 # "Paddy(Dhan)(Basmati)" are both paddy.
@@ -81,10 +85,11 @@ def to_price_rows(records: list[dict[str, Any]], state: str = STATE) -> list[dic
     ]
 
 
-async def fetch_records(api_key: str, state: str = STATE) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        for _ in range(MAX_PAGES):
+async def _get_page(client: httpx.AsyncClient, api_key: str, state: str, offset: int) -> dict[str, Any]:
+    """One page from data.gov.in. The portal is often slow to answer, so a
+    timeout is retried a few times, with a longer wait each time."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
             resp = await client.get(
                 URL,
                 params={
@@ -92,13 +97,28 @@ async def fetch_records(api_key: str, state: str = STATE) -> list[dict[str, Any]
                     "format": "json",
                     "filters[state]": state.title(),
                     "limit": PAGE,
-                    "offset": len(records),
+                    "offset": offset,
                 },
             )
-            if resp.is_error:
-                # Not raise_for_status: its message holds the URL, with the key.
-                raise RuntimeError(f"data.gov.in returned HTTP {resp.status_code}")
-            body = resp.json()
+        except httpx.TimeoutException:
+            if attempt == ATTEMPTS:
+                raise RuntimeError(f"data.gov.in timed out {ATTEMPTS} times") from None
+            print(f"data.gov.in timed out, trying again ({attempt}/{ATTEMPTS})")
+            await asyncio.sleep(10 * attempt)
+            continue
+        if resp.is_error:
+            # Not raise_for_status: its message holds the URL, with the key.
+            raise RuntimeError(f"data.gov.in returned HTTP {resp.status_code}")
+        return resp.json()
+    raise RuntimeError("unreachable")
+
+
+async def fetch_records(api_key: str, state: str = STATE) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    timeout = httpx.Timeout(TIMEOUT_SECONDS, connect=20.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for _ in range(MAX_PAGES):
+            body = await _get_page(client, api_key, state, len(records))
             batch = body.get("records") or []
             records += batch
             if not batch or len(records) >= int(body.get("total") or 0):

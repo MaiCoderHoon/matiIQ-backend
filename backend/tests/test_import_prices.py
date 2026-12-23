@@ -100,3 +100,21 @@ def test_a_slow_page_is_tried_again(monkeypatch) -> None:
     monkeypatch.setattr(import_prices.asyncio, "sleep", no_wait)
     assert len(asyncio.run(import_prices.fetch_records("key"))) == 1
     assert len(calls) == 2
+
+
+def test_a_server_error_is_tried_again(monkeypatch) -> None:
+    calls = []
+
+    async def handle(self, request):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(502, json={})
+        return httpx.Response(200, json={"total": 1, "records": [_record()]})
+
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    monkeypatch.setattr(import_prices.asyncio, "sleep", no_wait)
+    assert len(asyncio.run(import_prices.fetch_records("key"))) == 1
+    assert len(calls) == 2

@@ -86,8 +86,8 @@ def to_price_rows(records: list[dict[str, Any]], state: str = STATE) -> list[dic
 
 
 async def _get_page(client: httpx.AsyncClient, api_key: str, state: str, offset: int) -> dict[str, Any]:
-    """One page from data.gov.in. The portal is often slow to answer, so a
-    timeout is retried a few times, with a longer wait each time."""
+    """One page from data.gov.in. The portal is often slow or returns a server
+    error, so timeouts and 5xx answers are retried, with a longer wait each time."""
     for attempt in range(1, ATTEMPTS + 1):
         try:
             resp = await client.get(
@@ -101,15 +101,18 @@ async def _get_page(client: httpx.AsyncClient, api_key: str, state: str, offset:
                 },
             )
         except httpx.TimeoutException:
-            if attempt == ATTEMPTS:
-                raise RuntimeError(f"data.gov.in timed out {ATTEMPTS} times") from None
-            print(f"data.gov.in timed out, trying again ({attempt}/{ATTEMPTS})")
-            await asyncio.sleep(10 * attempt)
-            continue
-        if resp.is_error:
-            # Not raise_for_status: its message holds the URL, with the key.
-            raise RuntimeError(f"data.gov.in returned HTTP {resp.status_code}")
-        return resp.json()
+            problem = "timed out"
+        else:
+            if not resp.is_error:
+                return resp.json()
+            if resp.status_code < 500:
+                # Not raise_for_status: its message holds the URL, with the key.
+                raise RuntimeError(f"data.gov.in returned HTTP {resp.status_code}")
+            problem = f"returned HTTP {resp.status_code}"
+        if attempt == ATTEMPTS:
+            raise RuntimeError(f"data.gov.in {problem} {ATTEMPTS} times")
+        print(f"data.gov.in {problem}, trying again ({attempt}/{ATTEMPTS})")
+        await asyncio.sleep(10 * attempt)
     raise RuntimeError("unreachable")
 
 

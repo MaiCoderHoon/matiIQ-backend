@@ -87,7 +87,7 @@ def test_it_reads_every_page_and_hides_the_key_on_failure(monkeypatch) -> None:
 def test_a_slow_page_is_tried_again(monkeypatch) -> None:
     calls = []
 
-    def handle(self, request):
+    async def handle(self, request):
         calls.append(1)
         if len(calls) == 1:
             raise httpx.ReadTimeout("slow", request=request)

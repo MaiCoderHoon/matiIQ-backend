@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
@@ -72,10 +73,11 @@ def test_mandis_without_a_distance_or_a_recent_price_are_not_ranked(demo_db) -> 
 @pytest.mark.parametrize(
     ("week", "action", "reason"),
     [
-        ([1000] * 7 + [1020], "hold", "rising"),
-        ([1000] * 7 + [1019], "sell_now", "steady"),
-        ([1000] * 7 + [981], "sell_now", "steady"),
-        ([1000] * 7 + [980], "sell_now", "falling"),
+        # Today against the average of the last 30 days, today included.
+        ([1000] * 7 + [887], "hold", "low"),  # 10.0% under the average
+        ([1000] * 7 + [888], "sell_now", "normal"),
+        ([1000] * 7 + [1115], "sell_now", "normal"),
+        ([1000] * 7 + [1116], "sell_now", "high"),  # 10.0% over
     ],
 )
 def test_sell_verdict_boundaries(week, action, reason) -> None:
@@ -83,5 +85,28 @@ def test_sell_verdict_boundaries(week, action, reason) -> None:
     assert (verdict.action, verdict.reason) == (action, reason)
 
 
-def test_sell_verdict_needs_eight_days() -> None:
+def test_sell_verdict_needs_eight_prices_in_30_days() -> None:
     assert sell_verdict([1000] * 7) is None
+    # Eight prices, but spread over 64 days: only four are recent.
+    days = [date(2026, 10, 1) + timedelta(days=9 * i) for i in range(8)]
+    assert sell_verdict([1000] * 8, days) is None
+
+
+def test_sell_verdict_counts_days_not_prices() -> None:
+    """A mandi that reports every other day. 7 days before the 17th is the 10th,
+    so the week's change is against the 9th's price, not the price 7 rows back
+    (the 3rd, two weeks earlier)."""
+    days = [date(2026, 12, d) for d in (1, 3, 5, 7, 9, 11, 13, 15, 17)]
+    prices = [1000, 500, 1000, 1000, 1000, 1000, 1000, 1000, 1000]
+    assert sell_verdict(prices, days).week_change_percent == 0
+    # Without the dates the rows are taken as days, which is the old mistake.
+    assert sell_verdict(prices).week_change_percent == 100
+
+
+def test_old_prices_are_not_in_the_average() -> None:
+    days = [date(2026, 11, 1) + timedelta(days=i) for i in range(10)] + [
+        date(2026, 12, 10) + timedelta(days=i) for i in range(8)
+    ]
+    prices = [5000] * 10 + [1000] * 8
+    verdict = sell_verdict(prices, days)
+    assert (verdict.reason, verdict.average_gap_percent) == ("normal", 0)

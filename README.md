@@ -23,7 +23,9 @@ Open <http://127.0.0.1:8000/docs> to try every endpoint.
 
 `DEMO_DATA=real` does the same with the **real** Agmarknet prices in `data/`.
 Pools, soil and schemes stay samples. Tomato and onion have recent prices; for a
-crop whose last price is over 30 days old, chat says it has none.
+crop whose last price is over 30 days old, chat says it has none. For paddy it
+gives the government's rate instead, from `_SUPPORT` in `app/services/market.py`:
+**update that every season**.
 
 Then start the app against it, from the app's `app/` folder:
 

@@ -55,6 +55,32 @@ class MandiQuote(BaseModel):
         return self.price - self.mandi.distanceKm * self.mandi.transportCostPerKm
 
 
+class SupportPrice(BaseModel):
+    """What the government pays registered farmers, in rupees per quintal."""
+
+    rate: int
+    # The part that is the national support price (MSP).
+    msp: int
+    starts: date
+    ends: date
+
+
+# Odisha pays its own input assistance on top of the MSP, so the MSP alone would
+# tell a farmer to accept too little. MSP: PIB release 2260617, 13 May 2026.
+# Total and dates: the state's Food and Procurement Policy 2026-27, as reported
+# at https://pragativadi.com/odisha-paddy-procurement-2026-27/
+# Common grade paddy. Update every season: after [ends] it is no longer given.
+_SUPPORT = {
+    "paddy": SupportPrice(rate=3100, msp=2441, starts=date(2026, 11, 1), ends=date(2027, 3, 31)),
+}
+
+
+def support_price(crop: "Crop", today: date) -> SupportPrice | None:
+    """The government's rate for [crop], while it is buying."""
+    support = _SUPPORT.get(crop.value)
+    return support if support and support.starts <= today <= support.ends else None
+
+
 class CropMarket(BaseModel):
     crop: Crop
     referenceMandi: Mandi

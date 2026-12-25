@@ -26,10 +26,13 @@ from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
     Crop,
     CropMarket,
+    SupportPrice,
+    Verdict,
     is_current,
     load_market,
     rank_by_net_price,
     sell_verdict,
+    support_price,
 )
 from app.services.weather import fetch_open_meteo
 
@@ -127,6 +130,9 @@ Use ONLY the facts below. Rules:
 - Advice to sell or hold must match "verdict" in the facts, with its reason.
   The verdict is about the price at "at_mandi". "best_mandis" is ranked by what
   is left after transport: for a farmer who sells now, name the first one.
+- "government_paddy_rate" is what the government pays registered farmers in
+  Odisha for common paddy. When it is there, tell the farmer not to sell paddy
+  for less, and to ask their PACS about registration and their selling date.
 - If "price_date" is before "today", say which day the price is from. Never call
   it today's price.
 - When asked what to grow, name only crops from "suggested_crops", and tell the
@@ -160,6 +166,8 @@ class Facts:
     weather: dict[str, Any] | None = None
     soil: dict[str, Any] | None = None
     schemes: list[dict[str, Any]] = field(default_factory=list)
+    # The government's paddy rate, when the question is about it.
+    support: SupportPrice | None = None
 
     @property
     def crops(self) -> CropAdvice | None:
@@ -246,6 +254,9 @@ async def _gather_facts(
         weather=weather,
         soil=soil[0] if soil else None,
         schemes=schemes or [],
+        support=support_price(Crop.paddy, date.today())
+        if wants_market and (not crops or Crop.paddy in crops)
+        else None,
     )
 
 
@@ -256,15 +267,29 @@ def _rain_mm(weather: dict[str, Any] | None) -> float | None:
     return round(sum(known), 1) if known else None
 
 
+def _verdict(market: CropMarket, facts: Facts) -> Verdict | None:
+    """The sell advice, or None for paddy while the government is buying: its
+    rate decides then, not how the mandi price compares with last month."""
+    if facts.support and market.crop is Crop.paddy:
+        return None
+    return sell_verdict(market.history, market.historyDays)
+
+
 def facts_for_prompt(facts: Facts) -> dict[str, Any]:
     result: dict[str, Any] = {
         "today": date.today().isoformat(),
         "district": facts.district.names["english"],
     }
+    if facts.support:
+        result["government_paddy_rate"] = {
+            "rupees_per_quintal": facts.support.rate,
+            "of_which_msp": facts.support.msp,
+            "buying_until": facts.support.ends.isoformat(),
+        }
     if facts.markets:
         result["markets"] = []
         for market in facts.markets:
-            verdict = sell_verdict(market.history, market.historyDays)
+            verdict = _verdict(market, facts)
             result["markets"].append(
                 {
                     "crop": market.crop.value,
@@ -426,6 +451,21 @@ def _market_sentence(market: CropMarket, language: str, *, advised_to_wait: bool
     )
 
 
+def _support_sentence(support: SupportPrice, language: str) -> str:
+    rate, end = _rupees(support.rate), support.ends
+    if language == "hi":
+        return (
+            f"ओडिशा में सरकार साधारण धान {rate} प्रति क्विंटल पर खरीदती है, जिसमें MSP और राज्य की सहायता दोनों हैं। "
+            f"खरीद {end.day} {_MONTHS_HI[end.month - 1]} तक है और पंजीकृत किसानों के लिए है। इससे कम में न बेचें। "
+            "पंजीकरण और बेचने की तारीख अपने PACS में पूछें।"
+        )
+    return (
+        f"The government in Odisha buys common paddy at {rate} per quintal, which is the MSP and the state's "
+        f"assistance together. It buys from registered farmers until {end.day} {end:%B}. Do not sell for less. "
+        "Ask your PACS about registration and your selling date."
+    )
+
+
 _VERDICTS = {
     "low": {
         "en": "The price at {mandi} is well below its usual level there, and such dips often recover "
@@ -502,11 +542,11 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
         named = _count(_normalise(question), _NAMED_DISEASES)
         return _FIXED["named_disease" if named else "disease"][language]
     if intent in ("price", "sell"):
-        if not facts.markets:
+        if not facts.markets and not facts.support:
             return _FIXED["no_prices"][language]
-        sentences = []
+        sentences = [_support_sentence(facts.support, language)] if facts.support else []
         for market in facts.markets:
-            verdict = sell_verdict(market.history, market.historyDays)
+            verdict = _verdict(market, facts)
             advise = intent == "sell" and verdict is not None and len(facts.markets) == 1
             if advise:
                 mandi = _name(market.referenceMandi.names, language)

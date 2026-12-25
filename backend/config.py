@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -23,7 +25,9 @@ class Settings(BaseSettings):
     # Serves in-memory SAMPLE data instead of Supabase. Never set this by
     # accident: it has to be asked for, so a missing key cannot pass sample
     # prices off as real ones.
-    demo_data: bool = False
+    # "real" keeps the sample pools, soil and schemes, but takes the prices from
+    # the Agmarknet files in data/ (scripts/fetch_history.py). For local use.
+    demo_data: bool | Literal["real"] = False
 
     # Comma separated web origins allowed to call the API. localhost always is.
     cors_origins: str = ""

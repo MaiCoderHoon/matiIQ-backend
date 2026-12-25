@@ -41,13 +41,14 @@ ATTEMPTS = 3
 
 # How each crop's commodity name starts, in lower case. "Paddy(Common)" and
 # "Paddy(Dhan)(Basmati)" are both paddy.
-_COMMODITIES = {"paddy": Crop.paddy, "wheat": Crop.wheat, "maize": Crop.maize}
-_NOT_GRAIN = ("atta", "flour", "seed", "straw")
+_COMMODITIES = {crop.value: crop for crop in Crop}
+# Other goods whose names start the same way, like "Wheat Atta" and "Onion Green".
+_NOT_THE_CROP = ("atta", "flour", "seed", "straw", "green")
 
 
 def _crop(commodity: str) -> Crop | None:
     name = commodity.strip().lower()
-    if any(word in name for word in _NOT_GRAIN):
+    if any(word in name for word in _NOT_THE_CROP):
         return None
     return next((crop for start, crop in _COMMODITIES.items() if name.startswith(start)), None)
 

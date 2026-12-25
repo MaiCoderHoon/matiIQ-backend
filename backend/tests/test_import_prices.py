@@ -45,8 +45,9 @@ def test_varieties_of_one_crop_become_one_price() -> None:
     "changes",
     [
         {"state": "Punjab"},
-        {"commodity": "Tomato"},
+        {"commodity": "Potato"},
         {"commodity": "Wheat Atta"},
+        {"commodity": "Onion Green"},
         {"modal_price": 0},
         {"modal_price": "NA"},
         {"modal_price": None},
@@ -118,3 +119,8 @@ def test_a_server_error_is_tried_again(monkeypatch) -> None:
     monkeypatch.setattr(import_prices.asyncio, "sleep", no_wait)
     assert len(asyncio.run(import_prices.fetch_records("key"))) == 1
     assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("commodity", "crop"), [("Tomato", "tomato"), ("Onion", "onion")])
+def test_vegetables_are_read(commodity, crop) -> None:
+    assert to_price_rows([_record(commodity=commodity)])[0]["crop"] == crop

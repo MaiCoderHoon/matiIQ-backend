@@ -263,6 +263,13 @@ def test_bad_questions_return_422(client, body) -> None:
         ("मेरी मिट्टी के लिए कौन सी फसल सही है?", "soil", []),
         ("कौन सी सरकारी योजना मिलेगी?", "schemes", []),
         ("What is your strategy?", None, []),
+        ("Should I sell my tomatoes?", "sell", [Crop.tomato]),
+        ("tamatar ka bhav kya hai", "price", [Crop.tomato]),
+        ("क्या मुझे टमाटर बेचना चाहिए?", "sell", [Crop.tomato]),
+        ("प्याज़ का भाव क्या है?", "price", [Crop.onion]),
+        ("ଆଜି ପିଆଜ ଦାମ କେତେ?", "price", [Crop.onion]),
+        ("পেঁ\u09af\u09bcাজের দাম কত?", "price", [Crop.onion]),
+        ("পেঁ\u09dfাজের দাম কত?", "price", [Crop.onion]),
     ],
 )
 def test_detecting_intent_and_crop(question, intent, crops) -> None:

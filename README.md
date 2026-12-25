@@ -21,6 +21,10 @@ uvicorn app.main:app --reload
 
 Open <http://127.0.0.1:8000/docs> to try every endpoint.
 
+`DEMO_DATA=real` does the same with the **real** Agmarknet prices in `data/`.
+Pools, soil and schemes stay samples. Tomato and onion have recent prices; for a
+crop whose last price is over 30 days old, chat says it has none.
+
 Then start the app against it, from the app's `app/` folder:
 
 ```sh
@@ -37,7 +41,7 @@ own address instead.
 | --- | --- | --- |
 | `GET /health` | Liveness check | |
 | `GET /status` | Where the data comes from, and which AI keys are set | |
-| `GET /mandis/prices?crop=` | Price history and nearby mandis for `paddy`, `wheat` or `maize` | database |
+| `GET /mandis/prices?crop=` | Price history and nearby mandis for `paddy`, `wheat`, `maize`, `tomato` or `onion` | database |
 | `GET /pools` | Every village pool with its members | database |
 | `POST /pools/{id}/join` | Join a pool: `{"quantityKg": 200}` | database |
 | `POST /pools` | Start a pool: `{"crop": "paddy", "quantityKg": 200}` | database |

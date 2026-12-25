@@ -33,6 +33,9 @@ class Crop(str, Enum):
     paddy = "paddy"
     wheat = "wheat"
     maize = "maize"
+    # Not in the app yet: only chat, WhatsApp and alerts use these.
+    tomato = "tomato"
+    onion = "onion"
 
 
 class Mandi(BaseModel):
@@ -103,8 +106,12 @@ async def load_market(db: Database, crop: Crop) -> CropMarket | None:
     for row in rows:
         by_mandi.setdefault(str(row["mandi"]).strip(), []).append(row)
 
-    # The history shown is the mandi's with the most days of prices.
-    reference = max(by_mandi, key=lambda name: len(by_mandi[name]))
+    def distance_known(name: str) -> bool:
+        return metas.get(name.lower(), {}).get("distance_km") is not None
+
+    # The history shown is the mandi's with the most days of prices, out of those
+    # we know the way to: the source also lists mandis the app has no details of.
+    reference = max(by_mandi, key=lambda name: (distance_known(name), len(by_mandi[name])))
     newest = _day(rows[-1])
     quotes = []
     for name, prices in by_mandi.items():
@@ -112,7 +119,7 @@ async def load_market(db: Database, crop: Crop) -> CropMarket | None:
         age = newest - _day(prices[-1])
         # Without a distance the cost of getting there is unknown. Treating it
         # as 0 km would rank a far mandi first, so it is left out.
-        if meta.get("distance_km") is None or age > _STALE_AFTER:
+        if not distance_known(name) or age > _STALE_AFTER:
             continue
         quotes.append(
             MandiQuote(
@@ -129,6 +136,12 @@ async def load_market(db: Database, crop: Crop) -> CropMarket | None:
         asOf=_day(by_mandi[reference][-1]),
         historyDays=[_day(r) for r in by_mandi[reference]],
     )
+
+
+def is_current(market: CropMarket, today: date) -> bool:
+    """Whether the last price is recent enough to give advice on. Some crops,
+    like paddy outside the buying season, go months without one."""
+    return today - market.asOf <= timedelta(days=AVERAGE_DAYS)
 
 
 def rank_by_net_price(quotes: list[MandiQuote]) -> list[MandiQuote]:

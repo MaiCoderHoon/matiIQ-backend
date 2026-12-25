@@ -4,7 +4,7 @@ from datetime import date
 
 from pydantic import BaseModel
 
-from app.services.market import MOVE_PERCENT, CropMarket, sell_verdict
+from app.services.market import MOVE_PERCENT, CropMarket, is_current, sell_verdict
 
 # India Meteorological Department classes for rain in one day, in millimetres.
 MODERATE_RAIN_MM = 15.6
@@ -15,6 +15,8 @@ _CROPS = {
     "paddy": ("Paddy", "धान"),
     "wheat": ("Wheat", "गेहूं"),
     "maize": ("Maize", "मक्का"),
+    "tomato": ("Tomato", "टमाटर"),
+    "onion": ("Onion", "प्याज"),
 }
 _DAYS = (("today", "आज"), ("tomorrow", "कल"), ("in 2 days", "2 दिन बाद"))
 
@@ -73,7 +75,7 @@ def price_alert(market: CropMarket, today: date) -> AlertOut | None:
     level. The advice comes from the 30-day rule, not from the week's move: a
     price that rose this week is not more likely to keep rising."""
     verdict = sell_verdict(market.history, market.historyDays)
-    if verdict is None:
+    if verdict is None or not is_current(market, today):
         return None
     moved = abs(verdict.week_change_percent) >= MOVE_PERCENT
     if not moved and verdict.reason == "normal":

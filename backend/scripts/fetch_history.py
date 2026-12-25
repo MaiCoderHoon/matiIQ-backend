@@ -9,7 +9,6 @@ import json
 import sys
 import time
 from datetime import date
-from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -41,15 +40,6 @@ HEADERS = {
 # Small pages answer fast; 1000 rows at a time timed out.
 PAGE = 200
 COLUMNS = ["crop", "mandi", "district", "price_per_quintal", "date"]
-
-
-class Vegetable(str, Enum):
-    tomato = "tomato"
-    onion = "onion"
-
-
-# to_price_rows() only knows grains. Teach it these two for this script.
-import_prices._COMMODITIES.update({v.value: v for v in Vegetable})
 
 
 def get_page(client: httpx.Client, params: dict[str, Any]) -> dict[str, Any]:

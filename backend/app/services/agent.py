@@ -26,6 +26,7 @@ from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
     Crop,
     CropMarket,
+    is_current,
     load_market,
     rank_by_net_price,
     sell_verdict,
@@ -82,11 +83,22 @@ _CROPS: dict[Crop, tuple[str, ...]] = {
     Crop.paddy: ("paddy", "rice", "dhan", "dhaan", "chawal", "धान", "चावल", "ଧାନ", "ধান", "వరి", "भात"),
     Crop.wheat: ("wheat", "gehu", "gehun", "गेहूं", "गेहू", "ଗହମ", "গম", "గోధుమ", "गहू"),
     Crop.maize: ("maize", "corn", "makka", "makai", "मक्का", "मकई", "ମକା", "ভুট্টা", "మొక్కజొన్న", "मका"),
+    Crop.tomato: (
+        "tomato", "tomatoes", "tamatar", "tamater", "टमाटर", "ଟମାଟ", "ବିଲାତି ବାଇଗଣ", "টমেটো", "টম্যাটো",
+        "టమాట", "టమోటా", "टोमॅटो",
+    ),
+    # Bengali has two ways to type the third letter of its word.
+    Crop.onion: (
+        "onion", "onions", "pyaz", "pyaaz", "pyaj", "pyaaj", "piyaz", "प्याज", "ପିଆଜ", "পেঁয়াজ",
+        "পেঁ\u09dfাজ", "ఉల్లి", "कांदा", "कांद्या",
+    ),
 }
 _CROP_NAMES = {
     Crop.paddy: {"en": "Paddy", "hi": "धान"},
     Crop.wheat: {"en": "Wheat", "hi": "गेहूं"},
     Crop.maize: {"en": "Maize", "hi": "मक्का"},
+    Crop.tomato: {"en": "Tomato", "hi": "टमाटर"},
+    Crop.onion: {"en": "Onion", "hi": "प्याज"},
 }
 
 # How the model is told to write each of the app's languages.
@@ -113,7 +125,10 @@ Use ONLY the facts below. Rules:
   not in the facts. Do not do sums with them. If the facts do not answer the
   question, say you do not have that information.
 - Advice to sell or hold must match "verdict" in the facts, with its reason.
-  "best_mandis" is ranked by what is left after transport.
+  The verdict is about the price at "at_mandi". "best_mandis" is ranked by what
+  is left after transport: for a farmer who sells now, name the first one.
+- If "price_date" is before "today", say which day the price is from. Never call
+  it today's price.
 - When asked what to grow, name only crops from "suggested_crops", and tell the
   farmer to get their soil tested at the KVK before sowing.
 - Never name a pesticide or a dose. For a sick crop, tell the farmer to ask the
@@ -226,7 +241,8 @@ async def _gather_facts(
     )
     return Facts(
         district=district,
-        markets=[m for m in markets if m],
+        # An old price is worse than none: a farmer would take it as today's.
+        markets=[m for m in markets if m and is_current(m, date.today())],
         weather=weather,
         soil=soil[0] if soil else None,
         schemes=schemes or [],
@@ -253,6 +269,7 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
                 {
                     "crop": market.crop.value,
                     "price_rupees_per_quintal": market.history[-1],
+                    "price_date": market.asOf.isoformat(),
                     "at_mandi": market.referenceMandi.names,
                     "verdict": verdict.model_dump() if verdict else None,
                     "best_mandis": [
@@ -368,7 +385,15 @@ def _name(names: dict[str, str], language: str) -> str:
     return (names.get("hindi") if language == "hi" else None) or names.get("english") or ""
 
 
-def _market_sentence(market: CropMarket, language: str) -> str:
+_MONTHS_HI = (
+    "जनवरी", "फ़रवरी", "मार्च", "अप्रैल", "मई", "जून",
+    "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर",
+)
+
+
+def _market_sentence(market: CropMarket, language: str, *, advised_to_wait: bool = False) -> str:
+    """The price and the mandi that leaves the most. After advice to wait, that
+    mandi is for a farmer who cannot."""
     crop = _CROP_NAMES[market.crop][language]
     price, mandi = _rupees(market.history[-1]), _name(market.referenceMandi.names, language)
     text = (
@@ -376,11 +401,24 @@ def _market_sentence(market: CropMarket, language: str) -> str:
         if language == "hi"
         else f"{crop} is {price} per quintal at {mandi} mandi."
     )
+    if market.asOf < date.today():
+        day = market.asOf.day
+        text = (
+            f"{day} {_MONTHS_HI[market.asOf.month - 1]} को {mandi} मंडी में {crop} का भाव {price} प्रति क्विंटल था।"
+            if language == "hi"
+            else f"{crop} was {price} per quintal at {mandi} mandi on {day} {market.asOf:%B}."
+        )
     ranked = rank_by_net_price(market.quotes)
     if not ranked:
         return text
     best = ranked[0]
     place, net, km = _name(best.mandi.names, language), _rupees(best.net_price), best.mandi.distanceKm
+    if advised_to_wait:
+        return text + (
+            f" अगर अभी बेचना हो, तो ढुलाई का खर्च निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा: {net} प्रति क्विंटल, {km} किमी दूर।"
+            if language == "hi"
+            else f" If you need to sell now, you keep the most at {place} after transport: {net} per quintal, {km} km away."
+        )
     return text + (
         f" ढुलाई का खर्च निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा: {net} प्रति क्विंटल, {km} किमी दूर।"
         if language == "hi"
@@ -390,10 +428,10 @@ def _market_sentence(market: CropMarket, language: str) -> str:
 
 _VERDICTS = {
     "low": {
-        "en": "Today's price is well below its usual level for this mandi, and such dips often recover "
-        "within a week, so you can wait a few days if you can store it safely.",
-        "hi": "आज का भाव इस मंडी के सामान्य भाव से काफ़ी कम है, और ऐसी गिरावट अक्सर हफ़्ते भर में सुधर जाती है, "
-        "इसलिए सुरक्षित रख सकें तो कुछ दिन रुक सकते हैं।",
+        "en": "The price at {mandi} is well below its usual level there, and such dips often recover "
+        "within a week, so you can wait a few days if your crop will keep.",
+        "hi": "{mandi} में भाव वहां के सामान्य भाव से काफ़ी कम है, और ऐसी गिरावट अक्सर हफ़्ते भर में सुधर जाती है, "
+        "इसलिए फसल ख़राब न हो तो कुछ दिन रुक सकते हैं।",
     },
     "normal": {
         "en": "The price is close to its usual level, and waiting is not likely to pay more, so this is a good time to sell.",
@@ -469,9 +507,12 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
         sentences = []
         for market in facts.markets:
             verdict = sell_verdict(market.history, market.historyDays)
-            if intent == "sell" and verdict and len(facts.markets) == 1:
-                sentences.append(_VERDICTS[verdict.reason][language])
-            sentences.append(_market_sentence(market, language))
+            advise = intent == "sell" and verdict is not None and len(facts.markets) == 1
+            if advise:
+                mandi = _name(market.referenceMandi.names, language)
+                sentences.append(_VERDICTS[verdict.reason][language].format(mandi=mandi))
+            wait = advise and verdict.action == "hold"
+            sentences.append(_market_sentence(market, language, advised_to_wait=wait))
         rain = _rain_mm(facts.weather)
         if intent == "sell" and rain is not None and rain >= _RAIN_MATTERS_MM:
             sentences.append(_weather_sentence(facts, language))

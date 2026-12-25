@@ -1,0 +1,5 @@
+rule,days,said_hold,price_rose_%,avg_change_Rs,crop
+current rule,590,217,26.3,-197,tomato
+"model, +5% margin",590,107,62.6,316,tomato
+current rule,324,142,29.6,-81,onion
+"model, +5% margin",324,63,66.7,475,onion

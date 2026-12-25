@@ -1,4 +1,6 @@
-"""Copies today's real mandi prices from data.gov.in (Agmarknet) into Supabase.
+"""Copies today's real mandi prices from data.gov.in (Agmarknet) into Supabase:
+the crop_prices behind the sell advice, and every commodity's live_prices for
+the "Today's mandi prices" screen.
 
 Run from backend/:  python -m scripts.import_prices
 Needs SUPABASE_URL, SUPABASE_KEY and DATA_GOV_API_KEY (free, from data.gov.in).
@@ -17,6 +19,7 @@ from typing import Any
 import httpx
 
 from app.db import SupabaseClient
+from app.services.live_prices import to_live_rows
 from app.services.market import Crop
 from config import settings
 
@@ -24,6 +27,10 @@ URL = "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
 STATE = "odisha"
 PAGE = 1000
 MAX_PAGES = 60
+# data.gov.in is slow to answer some requests. Each try waits this long, and a
+# timeout is tried again up to ATTEMPTS times.
+TIMEOUT_SECONDS = 150.0
+ATTEMPTS = 3
 
 # How each crop's commodity name starts, in lower case. "Paddy(Common)" and
 # "Paddy(Dhan)(Basmati)" are both paddy.
@@ -78,23 +85,43 @@ def to_price_rows(records: list[dict[str, Any]], state: str = STATE) -> list[dic
     ]
 
 
-async def fetch_records(api_key: str) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        for _ in range(MAX_PAGES):
+async def _get_page(client: httpx.AsyncClient, api_key: str, state: str, offset: int) -> dict[str, Any]:
+    """One page from data.gov.in. The portal is often slow or returns a server
+    error, so timeouts and 5xx answers are retried, with a longer wait each time."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
             resp = await client.get(
                 URL,
                 params={
                     "api-key": api_key,
                     "format": "json",
+                    "filters[state]": state.title(),
                     "limit": PAGE,
-                    "offset": len(records),
+                    "offset": offset,
                 },
             )
-            if resp.is_error:
+        except httpx.TimeoutException:
+            problem = "timed out"
+        else:
+            if not resp.is_error:
+                return resp.json()
+            if resp.status_code < 500:
                 # Not raise_for_status: its message holds the URL, with the key.
                 raise RuntimeError(f"data.gov.in returned HTTP {resp.status_code}")
-            body = resp.json()
+            problem = f"returned HTTP {resp.status_code}"
+        if attempt == ATTEMPTS:
+            raise RuntimeError(f"data.gov.in {problem} {ATTEMPTS} times")
+        print(f"data.gov.in {problem}, trying again ({attempt}/{ATTEMPTS})")
+        await asyncio.sleep(10 * attempt)
+    raise RuntimeError("unreachable")
+
+
+async def fetch_records(api_key: str, state: str = STATE) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    timeout = httpx.Timeout(TIMEOUT_SECONDS, connect=20.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for _ in range(MAX_PAGES):
+            body = await _get_page(client, api_key, state, len(records))
             batch = body.get("records") or []
             records += batch
             if not batch or len(records) >= int(body.get("total") or 0):
@@ -118,9 +145,15 @@ async def main() -> int:
     if records and not rows:
         # A quiet day is possible, a renamed column is too.
         print(f"Nothing matched. Columns: {sorted(records[0])}")
+    live = to_live_rows(records, STATE)
+    print(f"{len(live)} lines for the live prices screen")
+    db = SupabaseClient(settings.supabase_url, settings.supabase_key)
     if rows:
-        db = SupabaseClient(settings.supabase_url, settings.supabase_key)
         await db.upsert("crop_prices", rows, on_conflict="crop,mandi,date")
+    if live:
+        await db.upsert(
+            "live_prices", live, on_conflict="market,commodity,variety,arrival_date"
+        )
     return 0
 
 

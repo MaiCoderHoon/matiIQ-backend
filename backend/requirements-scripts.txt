@@ -1,0 +1,5 @@
+# Only for the scripts in scripts/ (history, report, model). The server does not need these.
+pandas
+matplotlib
+lightgbm
+scikit-learn

@@ -157,9 +157,9 @@ async def transcribe_audio(
     data: dict[str, str] = {
         "model": settings.groq_speech_model,
         # Helps Whisper spell farm words and local places.
-        "prompt": "धान, गेहूं, मक्का, मंडी, क्विंटल, बरगढ़. Paddy, mandi, quintal, Bargarh, KVK."
+        "prompt": "धान, गेहूं, मक्का, टमाटर, प्याज, मंडी, क्विंटल, बरगढ़. Paddy, mandi, quintal, Bargarh, KVK."
         if language == "hi"
-        else "Paddy, wheat, maize, mandi, quintal, Bargarh, Sambalpur, KVK.",
+        else "Paddy, wheat, maize, tomato, onion, mandi, quintal, Bargarh, Sambalpur, KVK.",
     }
     # Whisper does not know Odia and would refuse the request. Without a language
     # it guesses one.

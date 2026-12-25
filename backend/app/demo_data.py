@@ -8,11 +8,17 @@ Common Service Centre.
 After a change here, run `python -m scripts.make_seed` to rewrite the seed file.
 """
 
+import csv
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+from app.errors import DatabaseError
+
 Row = dict[str, Any]
+
+PRICE_FILES = Path(__file__).resolve().parents[2] / "data"
 
 
 def _id(name: str) -> str:
@@ -167,6 +173,21 @@ _SCHEMES: list[Row] = [
         "url": None,
     },
 ]
+
+
+def real_price_rows() -> list[Row]:
+    """The crop_prices rows for DEMO_DATA=real: real Agmarknet prices, on the
+    days they were reported. A crop with no file has no prices, never sample ones."""
+    rows: list[Row] = []
+    for path in sorted(PRICE_FILES.glob("odisha_*_prices.csv")):
+        with path.open(newline="", encoding="utf-8") as file:
+            rows += [
+                {**row, "price_per_quintal": float(row["price_per_quintal"])}
+                for row in csv.DictReader(file)
+            ]
+    if not rows:
+        raise DatabaseError(f"DEMO_DATA=real, but there are no price files in {PRICE_FILES}")
+    return rows
 
 
 def demo_tables() -> dict[str, list[Row]]:

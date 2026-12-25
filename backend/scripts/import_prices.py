@@ -25,6 +25,13 @@ from config import settings
 
 URL = "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
 STATE = "odisha"
+# data.gov.in leaves a request unanswered, with no error, unless it looks like
+# it came from a browser. Every timeout seen so far was this, not a slow server.
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+    "Accept": "application/json,text/plain,*/*",
+}
 PAGE = 1000
 MAX_PAGES = 60
 # data.gov.in is slow to answer some requests. Each try waits this long, and a
@@ -34,13 +41,14 @@ ATTEMPTS = 3
 
 # How each crop's commodity name starts, in lower case. "Paddy(Common)" and
 # "Paddy(Dhan)(Basmati)" are both paddy.
-_COMMODITIES = {"paddy": Crop.paddy, "wheat": Crop.wheat, "maize": Crop.maize}
-_NOT_GRAIN = ("atta", "flour", "seed", "straw")
+_COMMODITIES = {crop.value: crop for crop in Crop}
+# Other goods whose names start the same way, like "Wheat Atta" and "Onion Green".
+_NOT_THE_CROP = ("atta", "flour", "seed", "straw", "green")
 
 
 def _crop(commodity: str) -> Crop | None:
     name = commodity.strip().lower()
-    if any(word in name for word in _NOT_GRAIN):
+    if any(word in name for word in _NOT_THE_CROP):
         return None
     return next((crop for start, crop in _COMMODITIES.items() if name.startswith(start)), None)
 
@@ -119,7 +127,7 @@ async def _get_page(client: httpx.AsyncClient, api_key: str, state: str, offset:
 async def fetch_records(api_key: str, state: str = STATE) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     timeout = httpx.Timeout(TIMEOUT_SECONDS, connect=20.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(headers=HEADERS, timeout=timeout) as client:
         for _ in range(MAX_PAGES):
             body = await _get_page(client, api_key, state, len(records))
             batch = body.get("records") or []

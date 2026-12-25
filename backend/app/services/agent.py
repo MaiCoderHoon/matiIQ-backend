@@ -248,7 +248,7 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
     if facts.markets:
         result["markets"] = []
         for market in facts.markets:
-            verdict = sell_verdict(market.history)
+            verdict = sell_verdict(market.history, market.historyDays)
             result["markets"].append(
                 {
                     "crop": market.crop.value,
@@ -389,17 +389,19 @@ def _market_sentence(market: CropMarket, language: str) -> str:
 
 
 _VERDICTS = {
-    "rising": {
-        "en": "The price has been rising this week, so you can wait a few days if you can store it safely.",
-        "hi": "इस हफ़्ते भाव बढ़ रहा है, इसलिए सुरक्षित रख सकें तो कुछ दिन रुक सकते हैं।",
+    "low": {
+        "en": "Today's price is well below its usual level for this mandi, and such dips often recover "
+        "within a week, so you can wait a few days if you can store it safely.",
+        "hi": "आज का भाव इस मंडी के सामान्य भाव से काफ़ी कम है, और ऐसी गिरावट अक्सर हफ़्ते भर में सुधर जाती है, "
+        "इसलिए सुरक्षित रख सकें तो कुछ दिन रुक सकते हैं।",
     },
-    "steady": {
-        "en": "The price is steady this week, so this is a good time to sell.",
-        "hi": "इस हफ़्ते भाव स्थिर है, इसलिए अभी बेचना ठीक है।",
+    "normal": {
+        "en": "The price is close to its usual level, and waiting is not likely to pay more, so this is a good time to sell.",
+        "hi": "भाव अपने सामान्य स्तर के पास है और रुकने से ज़्यादा मिलने की संभावना कम है, इसलिए अभी बेचना ठीक है।",
     },
-    "falling": {
-        "en": "The price is falling, so it is better to sell now.",
-        "hi": "भाव गिर रहा है, इसलिए अभी बेचना बेहतर है।",
+    "high": {
+        "en": "The price is well above its usual level, so this is a good time to sell before it settles back.",
+        "hi": "भाव सामान्य से काफ़ी ऊपर है, इसलिए वापस गिरने से पहले अभी बेचना अच्छा है।",
     },
 }
 _FIXED = {
@@ -466,7 +468,7 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
             return _FIXED["no_prices"][language]
         sentences = []
         for market in facts.markets:
-            verdict = sell_verdict(market.history)
+            verdict = sell_verdict(market.history, market.historyDays)
             if intent == "sell" and verdict and len(facts.markets) == 1:
                 sentences.append(_VERDICTS[verdict.reason][language])
             sentences.append(_market_sentence(market, language))

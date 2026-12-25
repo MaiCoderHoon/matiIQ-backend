@@ -4,7 +4,7 @@ from datetime import date
 
 from pydantic import BaseModel
 
-from app.services.market import CropMarket, sell_verdict
+from app.services.market import MOVE_PERCENT, CropMarket, sell_verdict
 
 # India Meteorological Department classes for rain in one day, in millimetres.
 MODERATE_RAIN_MM = 15.6
@@ -69,26 +69,42 @@ def weather_alerts(daily: dict) -> list[AlertOut]:
 
 
 def price_alert(market: CropMarket, today: date) -> AlertOut | None:
-    """A crop whose price moved 2% or more in a week. Steady is not news."""
-    verdict = sell_verdict(market.history)
-    if verdict is None or verdict.reason == "steady":
+    """A crop whose price moved 2% or more in a week, or is far from its usual
+    level. The advice comes from the 30-day rule, not from the week's move: a
+    price that rose this week is not more likely to keep rising."""
+    verdict = sell_verdict(market.history, market.historyDays)
+    if verdict is None:
+        return None
+    moved = abs(verdict.week_change_percent) >= MOVE_PERCENT
+    if not moved and verdict.reason == "normal":
         return None
     en, hi = _CROPS[market.crop.value]
     mandi_en = market.referenceMandi.names.get("english", "")
     mandi_hi = market.referenceMandi.names.get("hindi", mandi_en)
     percent, price = abs(verdict.week_change_percent), market.history[-1]
-    rising = verdict.reason == "rising"
+    rising = verdict.week_change_percent > 0
+    if moved:
+        title_en = f"{en} price is {'rising' if rising else 'falling'}"
+        title_hi = f"{hi} का दाम {'बढ़' if rising else 'गिर'} रहा है"
+        move_en = f"{'Up' if rising else 'Down'} {percent}% this week to ₹{price:,} per quintal at {mandi_en}. "
+        move_hi = f"इस हफ़्ते {percent}% {'बढ़कर' if rising else 'गिरकर'} {mandi_hi} में ₹{price:,} प्रति क्विंटल। "
+    else:
+        low = verdict.reason == "low"
+        title_en = f"{en} price is {'unusually low' if low else 'unusually high'}"
+        title_hi = f"{hi} का दाम {'सामान्य से कम' if low else 'सामान्य से ज़्यादा'} है"
+        move_en = f"₹{price:,} per quintal at {mandi_en}. "
+        move_hi = f"{mandi_hi} में ₹{price:,} प्रति क्विंटल। "
+    advice = {
+        "low": ("It is well below its usual level and often recovers, so waiting a few days may pay more.",
+                "यह सामान्य से काफ़ी कम है और अक्सर सुधर जाता है, इसलिए कुछ दिन रुकना फ़ायदेमंद हो सकता है।"),
+        "normal": ("Waiting is not likely to pay more, so selling now is fine.",
+                   "रुकने से ज़्यादा मिलने की संभावना कम है, इसलिए अभी बेचना ठीक है।"),
+        "high": ("It is well above its usual level, so this is a good time to sell.",
+                 "यह सामान्य से काफ़ी ऊपर है, इसलिए अभी बेचना अच्छा है।"),
+    }[verdict.reason]
     return AlertOut(
         kind="price",
-        titles={
-            "english": f"{en} price is {'rising' if rising else 'falling'}",
-            "hindi": f"{hi} का दाम {'बढ़' if rising else 'गिर'} रहा है",
-        },
-        bodies={
-            "english": f"{'Up' if rising else 'Down'} {percent}% this week to ₹{price:,} per quintal at {mandi_en}. "
-            + ("Waiting a few days may pay more." if rising else "Selling now is safer than waiting."),
-            "hindi": f"इस हफ़्ते {percent}% {'बढ़कर' if rising else 'गिरकर'} {mandi_hi} में ₹{price:,} प्रति क्विंटल। "
-            + ("कुछ दिन रुकना फ़ायदेमंद हो सकता है।" if rising else "रुकने से अभी बेचना बेहतर है।"),
-        },
+        titles={"english": title_en, "hindi": title_hi},
+        bodies={"english": move_en + advice[0], "hindi": move_hi + advice[1]},
         hoursAgo=max(0, (today - market.asOf).days) * 24,
     )

@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.db import Database
 
@@ -17,7 +17,16 @@ _MAX_ROWS = 1000
 # A mandi that has not reported for longer than this has no price "today".
 _STALE_AFTER = timedelta(days=7)
 VERDICT_LOOKBACK_DAYS = 7
-HOLD_RISE_PERCENT = 2
+# The sell advice compares today's price with the mandi's average over this
+# many days. Checked on real Agmarknet prices, 2024-2026 (scripts/forecast_model.py,
+# PR #36): a price 10% or more under its 30-day average rose again within a week
+# more often than not, while "it rose this week, so wait" lost money.
+AVERAGE_DAYS = 30
+HOLD_BELOW_PERCENT = 10
+HIGH_ABOVE_PERCENT = 10
+MIN_PRICES = 8
+# Only used to describe the week's move in alerts. It is not advice.
+MOVE_PERCENT = 2
 
 
 class Crop(str, Enum):
@@ -50,12 +59,17 @@ class CropMarket(BaseModel):
     quotes: list[MandiQuote]
     # The day of the last price in [history].
     asOf: date
+    # The day of each price in [history]. Not sent to the app. Empty means one
+    # price a day with no gaps, as in the sample data.
+    historyDays: list[date] = Field(default_factory=list, exclude=True)
 
 
 class Verdict(BaseModel):
     action: str  # "sell_now" or "hold"
-    reason: str  # "rising", "steady" or "falling"
+    reason: str  # "low", "normal" or "high": today against the 30-day average
     week_change_percent: int
+    # Today's price against the average of the last 30 days, in percent.
+    average_gap_percent: int
 
 
 def _build_mandi(name: str, meta: dict[str, Any]) -> Mandi:
@@ -113,6 +127,7 @@ async def load_market(db: Database, crop: Crop) -> CropMarket | None:
         history=[round(float(r["price_per_quintal"])) for r in by_mandi[reference]],
         quotes=quotes,
         asOf=_day(by_mandi[reference][-1]),
+        historyDays=[_day(r) for r in by_mandi[reference]],
     )
 
 
@@ -121,23 +136,35 @@ def rank_by_net_price(quotes: list[MandiQuote]) -> list[MandiQuote]:
     return sorted(quotes, key=lambda q: (-q.net_price, q.mandi.distanceKm, q.mandi.id))
 
 
-def sell_verdict(history: list[int]) -> Verdict | None:
-    """Hold when the price rose 2% or more in 7 days, otherwise sell now. None
-    with fewer than 8 days of prices."""
-    if len(history) <= VERDICT_LOOKBACK_DAYS:
+def sell_verdict(history: list[int], days: list[date] | None = None) -> Verdict | None:
+    """Hold when today's price is 10% or more under the mandi's 30-day average,
+    otherwise sell now. [days] gives the date of each price; without it the
+    prices are taken as one a day, today last. Mandis skip days, so counting
+    prices instead of days would compare with the wrong week.
+
+    None with fewer than 8 prices in the last 30 days."""
+    if not history:
         return None
-    today, before = history[-1], history[-1 - VERDICT_LOOKBACK_DAYS]
-    if before <= 0:
+    if not days or len(days) != len(history):
+        end = date.today()
+        days = [end - timedelta(days=len(history) - 1 - i) for i in range(len(history))]
+    today, price = days[-1], history[-1]
+    month = [p for d, p in zip(days, history) if today - d < timedelta(days=AVERAGE_DAYS)]
+    if len(month) < MIN_PRICES or price <= 0:
         return None
-    rise = (today - before) * 100
-    if rise >= before * HOLD_RISE_PERCENT:
-        reason = "rising"
-    elif rise <= -before * HOLD_RISE_PERCENT:
-        reason = "falling"
+    average = sum(month) / len(month)
+    gap = (price - average) * 100 / average
+    if gap <= -HOLD_BELOW_PERCENT:
+        reason = "low"
+    elif gap >= HIGH_ABOVE_PERCENT:
+        reason = "high"
     else:
-        reason = "steady"
+        reason = "normal"
+    week_ago = [p for d, p in zip(days, history) if timedelta(days=VERDICT_LOOKBACK_DAYS) <= today - d]
+    before = week_ago[-1] if week_ago else price
     return Verdict(
-        action="hold" if reason == "rising" else "sell_now",
+        action="hold" if reason == "low" else "sell_now",
         reason=reason,
-        week_change_percent=round(rise / before),
+        week_change_percent=round((price - before) * 100 / before) if before > 0 else 0,
+        average_gap_percent=round(gap),
     )

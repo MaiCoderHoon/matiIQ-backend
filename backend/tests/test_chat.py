@@ -193,9 +193,17 @@ def test_price_in_hindi_without_a_model(client) -> None:
 
 
 def test_sell_advice_follows_the_price_rule(client) -> None:
-    assert "good time to sell" in _ask(client, "Should I sell my paddy now?")["reply"]
-    assert "wait a few days" in _ask(client, "Should I sell my wheat now?")["reply"]
-    assert "better to sell now" in _ask(client, "Should I sell my maize now?")["reply"]
+    # In the sample data no crop is 10% away from its 30-day average. Wheat rose
+    # 4% this week, which is not a reason to wait.
+    for crop in ("paddy", "wheat", "maize"):
+        assert "good time to sell" in _ask(client, f"Should I sell my {crop} now?")["reply"]
+
+
+def test_every_verdict_can_be_said_in_both_languages() -> None:
+    from app.services.agent import _VERDICTS
+
+    assert set(_VERDICTS) == {"low", "normal", "high"}
+    assert all(set(words) == {"en", "hi"} for words in _VERDICTS.values())
 
 
 def test_rain_is_added_to_sell_advice(client, monkeypatch) -> None:
@@ -255,6 +263,13 @@ def test_bad_questions_return_422(client, body) -> None:
         ("मेरी मिट्टी के लिए कौन सी फसल सही है?", "soil", []),
         ("कौन सी सरकारी योजना मिलेगी?", "schemes", []),
         ("What is your strategy?", None, []),
+        ("Should I sell my tomatoes?", "sell", [Crop.tomato]),
+        ("tamatar ka bhav kya hai", "price", [Crop.tomato]),
+        ("क्या मुझे टमाटर बेचना चाहिए?", "sell", [Crop.tomato]),
+        ("प्याज़ का भाव क्या है?", "price", [Crop.onion]),
+        ("ଆଜି ପିଆଜ ଦାମ କେତେ?", "price", [Crop.onion]),
+        ("পেঁ\u09af\u09bcাজের দাম কত?", "price", [Crop.onion]),
+        ("পেঁ\u09dfাজের দাম কত?", "price", [Crop.onion]),
     ],
 )
 def test_detecting_intent_and_crop(question, intent, crops) -> None:

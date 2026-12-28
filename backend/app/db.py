@@ -95,13 +95,17 @@ Database = SupabaseClient | InMemoryDb
 
 @lru_cache
 def _demo_db() -> InMemoryDb:
-    from app.demo_data import demo_tables
+    from app.demo_data import demo_tables, real_price_rows
 
-    return InMemoryDb(demo_tables())
+    tables = demo_tables()
+    if settings.demo_data == "real":
+        tables["crop_prices"] = real_price_rows()
+    return InMemoryDb(tables)
 
 
 def data_source() -> str:
-    """Where the data comes from: "demo", "supabase" or "missing"."""
+    """Where the data comes from: "demo", "supabase" or "missing". Real prices
+    in demo mode still count as "demo", because the pools and soil are samples."""
     if settings.demo_data:
         return "demo"
     return "supabase" if settings.supabase_url and settings.supabase_key else "missing"

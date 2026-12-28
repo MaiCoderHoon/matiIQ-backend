@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -79,7 +79,9 @@ class JoinPoolRequest(BaseModel):
 
 
 class CreatePoolRequest(BaseModel):
-    crop: Crop
+    # Only the crops the app knows: one pool of another crop would stop its whole
+    # pool list from loading.
+    crop: Literal[Crop.paddy, Crop.wheat, Crop.maize]
     quantityKg: int
     userId: str | None = None
 

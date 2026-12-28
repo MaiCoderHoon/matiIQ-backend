@@ -9,7 +9,7 @@ router = APIRouter(prefix="/mandis", tags=["mandis"])
 
 @router.get("/prices", response_model=CropMarket)
 async def get_mandi_prices(
-    crop: Crop = Query(..., description="Crop name: paddy, wheat, or maize"),
+    crop: Crop = Query(..., description="Crop name: paddy, wheat, maize, tomato or onion"),
     db: Database = Depends(get_db),
 ) -> CropMarket:
     """Return market history and latest mandi quotes matching MandiRepository.market(crop)."""

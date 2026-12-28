@@ -3,6 +3,7 @@ import pytest
 from app.demo_data import demo_tables
 from app.main import ai_rate_limiter, app, rate_limiter
 from app.memory_db import InMemoryDb
+from app.services import market
 from app.services import weather as weather_service
 from config import settings
 
@@ -31,6 +32,9 @@ def _reset_app_state(monkeypatch):
         monkeypatch.setattr(settings, name, None)
     monkeypatch.setattr(settings, "demo_data", False)
     monkeypatch.setattr(settings, "whatsapp_calling_enabled", "")
+    # The government only buys paddy for part of the year, and a test must not
+    # depend on the day it runs. test_paddy_support.py turns this on.
+    monkeypatch.setattr(market, "_SUPPORT", {})
     for name in (
         "whatsapp_verify_token",
         "whatsapp_app_secret",

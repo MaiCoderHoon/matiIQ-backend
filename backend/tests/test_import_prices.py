@@ -41,6 +41,18 @@ def test_varieties_of_one_crop_become_one_price() -> None:
     assert [r["price_per_quintal"] for r in rows] == [2369]
 
 
+def test_a_mandi_filed_under_two_districts_gives_one_price() -> None:
+    # The database refuses a batch with the same mandi and day twice.
+    rows = to_price_rows(
+        [
+            _record(district="Sambalpur", modal_price=9000),
+            _record(modal_price=2300),
+            _record(modal_price=2400),
+        ]
+    )
+    assert [(r["district"], r["price_per_quintal"]) for r in rows] == [("bargarh", 2350)]
+
+
 @pytest.mark.parametrize(
     "changes",
     [

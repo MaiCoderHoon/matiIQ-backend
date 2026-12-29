@@ -106,3 +106,18 @@ def test_the_phone_reads_when_there_is_no_server_voice(client, monkeypatch) -> N
     monkeypatch.setattr(chat_router, "_spoken", {})
     assert client.post("/chat/speak", json={"text": "hi", "language": "hi"}).status_code == 501
     assert client.post("/chat/speak", json={"text": "ଧାନ", "language": "or"}).status_code == 503
+
+
+def test_a_busy_model_hands_over_to_the_next(monkeypatch) -> None:
+    asked = []
+
+    async def handle(self, request, **kwargs):
+        asked.append(request.url.path.rsplit("/", 1)[-1].split(":")[0])
+        if len(asked) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ଧାନ"}]}}]})
+
+    monkeypatch.setattr(settings, "gemini_api_key", "key")
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    assert asyncio.run(llm.transcribe_audio(b"x", language="or")) == "ଧାନ"
+    assert asked == ["gemini-3.8-flash", "gemini-3.5-flash"]

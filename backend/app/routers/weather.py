@@ -1,3 +1,4 @@
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -7,6 +8,7 @@ from app.districts import find_district
 from app.services.alerts import AlertOut, weather_alerts
 from app.services.weather import fetch_open_meteo
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["weather"])
 
 
@@ -24,6 +26,10 @@ async def _forecast(lat: float, lon: float) -> dict[str, Any]:
     try:
         return await fetch_open_meteo(lat, lon)
     except Exception as exc:
+        # The status is what tells a blocked or rate-limited server from a
+        # network fault.
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        logger.warning("weather: Open-Meteo failed: %s status=%s", type(exc).__name__, status)
         raise HTTPException(status_code=503, detail="Weather service unavailable") from exc
 
 

@@ -105,11 +105,23 @@ class Verdict(BaseModel):
     average_gap_percent: int
 
 
+# The database has place names in English and Hindi only.
+PLACES_OR = {
+    "Attabira": "ଅତାବିରା", "Bargarh": "ବରଗଡ଼", "Padampur": "ପଦ୍ମପୁର", "Sambalpur": "ସମ୍ବଲପୁର",
+    "Jharsuguda": "ଝାରସୁଗୁଡ଼ା", "Koraput": "କୋରାପୁଟ",
+}
+
+
+def _with_odia(names: dict[str, str]) -> dict[str, str]:
+    odia = PLACES_OR.get(names.get("english", ""))
+    return {**names, "odia": odia} if odia else names
+
+
 def _build_mandi(name: str, meta: dict[str, Any]) -> Mandi:
     cost = meta.get("transport_cost_per_km")
     return Mandi(
         id=str(meta.get("id") or name.lower().replace(" ", "-")),
-        names=meta.get("names") or {"english": name},
+        names=_with_odia(meta.get("names") or {"english": name}),
         distanceKm=int(meta.get("distance_km") or 0),
         transportCostPerKm=float(1.0 if cost is None else cost),
     )
@@ -171,7 +183,7 @@ async def load_market(db: Database, crop: Crop) -> CropMarket | None:
 # No distance: a farmer sells through the village's own PACS.
 _GOVERNMENT = Mandi(
     id="government-procurement",
-    names={"english": "Government procurement", "hindi": "सरकारी खरीद"},
+    names={"english": "Government procurement", "hindi": "सरकारी खरीद", "odia": "ସରକାରୀ କ୍ରୟ"},
     distanceKm=0,
     transportCostPerKm=0,
     kind="procurement",

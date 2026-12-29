@@ -402,6 +402,11 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
     return True
 
 
+def _says(reply: str, amount: int) -> bool:
+    """Whether [reply] has the number [amount], in any digits."""
+    return any(int(n.replace(",", "")) == amount for n in re.findall(r"\d[\d,]*", reply))
+
+
 def _rupees(amount: float) -> str:
     return f"₹{round(amount):,}"
 
@@ -618,6 +623,15 @@ async def answer(
         else None
     )
 
+    # While the government buys paddy its rate is the answer. A model has
+    # replied "I do not have that information" to this, so a reply without
+    # the rate is not used.
+    paddy_sale = (
+        facts.support is not None
+        and intent in ("price", "sell")
+        and crops == [Crop.paddy]
+        and language in _RULE_LANGUAGES
+    )
     try:
         reply = await generate_reply(
             question,
@@ -627,7 +641,8 @@ async def answer(
                 facts=json.dumps(prompt_facts, ensure_ascii=False),
             ),
         )
-        if is_grounded(reply.text, prompt_facts, language):
+        usable = not paddy_sale or _says(reply.text, facts.support.rate)
+        if usable and is_grounded(reply.text, prompt_facts, language):
             return AgentReply(reply.text, language, reply.provider, verdict_crop)
         logger.warning("agent: dropped a %s answer that was not in the facts", reply.provider)
     except LLMUnavailableError:

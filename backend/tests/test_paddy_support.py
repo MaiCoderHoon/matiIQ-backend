@@ -90,3 +90,14 @@ def test_no_paddy_price_alert_while_buying(buying) -> None:
     )
     assert price_alert(paddy, today) is None
     assert price_alert(paddy, today + timedelta(days=6)) is not None
+
+
+@pytest.mark.parametrize("question", ["Should I sell my paddy?", "क्या मैं अपना धान बेचूं?"])
+def test_a_reply_without_the_rate_is_not_used(buying, monkeypatch, question):
+    async def model(*args, **kwargs):
+        return LLMResponse(text="I do not have that information.", provider="groq")
+
+    monkeypatch.setattr(agent, "generate_reply", model)
+    answer = _ask(buying, question)
+    assert answer["provider"] == "rules"
+    assert "3,100" in answer["reply"]

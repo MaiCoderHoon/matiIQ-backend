@@ -70,6 +70,14 @@ class SupabaseClient:
             "POST", table, payload=payload, prefer="return=representation"
         )
 
+    async def delete(self, table: str, params: dict[str, str]) -> list[dict[str, Any]]:
+        """Delete the rows matching [params] and return them."""
+        if not params:
+            raise ValueError("delete needs a filter")
+        return await self._request(
+            "DELETE", table, params=params, prefer="return=representation"
+        )
+
     async def upsert(
         self,
         table: str,

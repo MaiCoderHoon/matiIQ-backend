@@ -24,6 +24,7 @@ from app.districts import District
 from app.services.crops import CROP_NAMES, SEASON_NAMES, CropAdvice, advise_crops
 from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
+    PLACES_OR,
     Crop,
     CropMarket,
     SupportPrice,
@@ -121,11 +122,6 @@ _RULE_LANGUAGES = ("en", "hi", "or")
 # The languages whose words for money and medicine is_grounded knows well.
 _WELL_KNOWN_LANGUAGES = ("en", "hi")
 
-# The database has place names in English and Hindi only.
-_PLACES_OR = {
-    "Attabira": "ଅତାବିରା", "Bargarh": "ବରଗଡ଼", "Padampur": "ପଦ୍ମପୁର", "Sambalpur": "ସମ୍ବଲପୁର",
-    "Jharsuguda": "ଝାରସୁଗୁଡ଼ା", "Koraput": "କୋରାପୁଟ",
-}
 
 _SYSTEM_PROMPT = """\
 You are BhoomiIQ, a farming assistant for small farmers in India. Your answer is
@@ -424,9 +420,11 @@ def _rupees(amount: float) -> str:
 
 
 def _name(names: dict[str, str], language: str) -> str:
-    if language == "or" and names.get("english") in _PLACES_OR:
-        return _PLACES_OR[names["english"]]
-    return (names.get("hindi") if language == "hi" else None) or names.get("english") or ""
+    key = {"hi": "hindi", "or": "odia"}.get(language, "english")
+    english = names.get("english") or ""
+    if language == "or":
+        return PLACES_OR.get(english, english)
+    return names.get(key) or english
 
 
 _MONTHS_HI = (

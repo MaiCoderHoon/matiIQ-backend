@@ -121,3 +121,12 @@ def test_a_busy_model_hands_over_to_the_next(monkeypatch) -> None:
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
     assert asyncio.run(llm.transcribe_audio(b"x", language="or")) == "ଧାନ"
     assert asked == ["gemini-3.8-flash", "gemini-3.5-flash"]
+
+
+def test_alerts_come_in_odia(client) -> None:
+    alerts = client.get("/alerts").json()
+    assert alerts
+    for alert in alerts:
+        for words in (alert["titles"], alert["bodies"]):
+            assert re.search(r"[\u0b00-\u0b7f]", words["odia"])
+            assert not re.search(r"[\u0900-\u0963]", words["odia"])

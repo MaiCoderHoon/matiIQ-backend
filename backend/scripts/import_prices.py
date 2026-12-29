@@ -69,7 +69,7 @@ def to_price_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     mandi and district carry it: "Rampur, Himachal Pradesh". A mandi lists each variety of a crop on its
     own line, so the middle price of them is used. Lines that cannot be read
     are skipped."""
-    prices: dict[tuple[str, str, str, str], list[float]] = {}
+    prices: dict[tuple[str, str, str], dict[str, list[float]]] = {}
     for record in records:
         try:
             crop = _crop(str(record["commodity"]))
@@ -86,26 +86,27 @@ def to_price_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 mandi = f"{mandi}, {state}"
             day = datetime.strptime(str(record["arrival_date"]).strip(), "%d/%m/%Y").date()
             price = float(record["modal_price"])
-            key = (
-                crop.value,
-                mandi,
-                place.id if place else district.lower(),
-                day.isoformat(),
-            )
+            key = (crop.value, mandi, day.isoformat())
+            where = place.id if place else district.lower()
         except (KeyError, TypeError, ValueError):
             continue
         if price > 0:
-            prices.setdefault(key, []).append(price)
-    return [
-        {
-            "crop": crop,
-            "mandi": mandi,
-            "district": district,
-            "date": day,
-            "price_per_quintal": round(median(values), 2),
-        }
-        for (crop, mandi, district, day), values in prices.items()
-    ]
+            prices.setdefault(key, {}).setdefault(where, []).append(price)
+    rows = []
+    for (crop, mandi, day), districts in prices.items():
+        # The table holds one price for a mandi and day, and the source now and
+        # then files one mandi under two districts. The one with more lines wins.
+        district, values = max(districts.items(), key=lambda item: len(item[1]))
+        rows.append(
+            {
+                "crop": crop,
+                "mandi": mandi,
+                "district": district,
+                "date": day,
+                "price_per_quintal": round(median(values), 2),
+            }
+        )
+    return rows
 
 
 async def _get_page(

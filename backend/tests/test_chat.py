@@ -199,11 +199,12 @@ def test_sell_advice_follows_the_price_rule(client) -> None:
         assert "good time to sell" in _ask(client, f"Should I sell my {crop} now?")["reply"]
 
 
-def test_every_verdict_can_be_said_in_both_languages() -> None:
-    from app.services.agent import _VERDICTS
+def test_every_fixed_sentence_is_in_every_rule_language() -> None:
+    from app.services.agent import _FIXED, _VERDICTS
 
     assert set(_VERDICTS) == {"low", "normal", "high"}
-    assert all(set(words) == {"en", "hi"} for words in _VERDICTS.values())
+    for words in (*_VERDICTS.values(), *_FIXED.values()):
+        assert set(words) == {"en", "hi", "or"}
 
 
 def test_rain_is_added_to_sell_advice(client, monkeypatch) -> None:
@@ -337,8 +338,12 @@ def test_draft_languages_are_answered_by_the_model(client, monkeypatch, language
 def test_made_up_numbers_and_doses_in_draft_languages_are_replaced(client, monkeypatch, language, reply) -> None:
     _model(monkeypatch, groq=reply)
     body = _ask(client, "paddy price", language=language)
+    assert body["provider"] == "rules"
+    if language == "or":
+        assert body["language"] == "or" and "₹2,090" in body["reply"]
+        return
     # The fixed sentences are in English, and the app is told so.
-    assert (body["provider"], body["language"]) == ("rules", "en")
+    assert body["language"] == "en"
     assert body["reply"].startswith("Paddy is ₹2,090")
 
 

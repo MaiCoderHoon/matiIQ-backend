@@ -6,25 +6,25 @@ Run from backend/:  python -m scripts.import_prices
 Needs SUPABASE_URL, SUPABASE_KEY and DATA_GOV_API_KEY (free, from data.gov.in).
 
 The source only has the current day, so run it daily to build the history the
-sell advice needs (8 days). .github/workflows/import-prices.yml does that.
+sell advice needs (8 days); scripts/load_recent_prices.py fills in past days. .github/workflows/import-prices.yml does that.
 Safe to run twice: a price for the same crop, mandi and day is overwritten.
 """
 
 import asyncio
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any
 
 import httpx
 
 from app.db import SupabaseClient
+from app.districts import HOME_STATE, find_state, match_district
 from app.services.live_prices import to_live_rows
 from app.services.market import Crop
 from config import settings
 
 URL = "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070"
-STATE = "odisha"
 # data.gov.in leaves a request unanswered, with no error, unless it looks like
 # it came from a browser. Every timeout seen so far was this, not a slow server.
 HEADERS = {
@@ -38,6 +38,11 @@ MAX_PAGES = 60
 # timeout is tried again up to ATTEMPTS times.
 TIMEOUT_SECONDS = 150.0
 ATTEMPTS = 3
+# Rows sent to Supabase at a time.
+CHUNK = 500
+# How long other states' rows are kept, to stay inside the free database.
+KEEP_LIVE_DAYS = 5
+KEEP_PRICES_DAYS = 130
 
 # How each crop's commodity name starts, in lower case. "Paddy(Common)" and
 # "Paddy(Dhan)(Basmati)" are both paddy.
@@ -59,22 +64,32 @@ def _mandi(market: str) -> str:
     return name[: -len(" apmc")].strip() if name.lower().endswith(" apmc") else name
 
 
-def to_price_rows(records: list[dict[str, Any]], state: str = STATE) -> list[dict[str, Any]]:
-    """The rows for crop_prices. A mandi lists each variety of a crop on its
+def to_price_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows for crop_prices. The table has no state, so outside Odisha the
+    mandi and district carry it: "Rampur, Himachal Pradesh". A mandi lists each variety of a crop on its
     own line, so the middle price of them is used. Lines that cannot be read
     are skipped."""
     prices: dict[tuple[str, str, str, str], list[float]] = {}
     for record in records:
         try:
             crop = _crop(str(record["commodity"]))
-            if crop is None or str(record["state"]).strip().lower() != state:
+            state = find_state(str(record["state"]))
+            if crop is None or state is None:
                 continue
+            district = str(record["district"]).strip()
+            place = match_district(district, state)
+            mandi = _mandi(str(record["market"]))
+            if state != HOME_STATE:
+                # Without a place there is no distance, so nobody would see it.
+                if place is None:
+                    continue
+                mandi = f"{mandi}, {state}"
             day = datetime.strptime(str(record["arrival_date"]).strip(), "%d/%m/%Y").date()
             price = float(record["modal_price"])
             key = (
                 crop.value,
-                _mandi(str(record["market"])),
-                str(record["district"]).strip().lower(),
+                mandi,
+                place.id if place else district.lower(),
                 day.isoformat(),
             )
         except (KeyError, TypeError, ValueError):
@@ -93,7 +108,9 @@ def to_price_rows(records: list[dict[str, Any]], state: str = STATE) -> list[dic
     ]
 
 
-async def _get_page(client: httpx.AsyncClient, api_key: str, state: str, offset: int) -> dict[str, Any]:
+async def _get_page(
+    client: httpx.AsyncClient, api_key: str, state: str | None, offset: int
+) -> dict[str, Any]:
     """One page from data.gov.in. The portal is often slow or returns a server
     error, so timeouts and 5xx answers are retried, with a longer wait each time."""
     for attempt in range(1, ATTEMPTS + 1):
@@ -103,7 +120,7 @@ async def _get_page(client: httpx.AsyncClient, api_key: str, state: str, offset:
                 params={
                     "api-key": api_key,
                     "format": "json",
-                    "filters[state]": state.title(),
+                    **({"filters[state]": state} if state else {}),
                     "limit": PAGE,
                     "offset": offset,
                 },
@@ -124,7 +141,8 @@ async def _get_page(client: httpx.AsyncClient, api_key: str, state: str, offset:
     raise RuntimeError("unreachable")
 
 
-async def fetch_records(api_key: str, state: str = STATE) -> list[dict[str, Any]]:
+async def fetch_records(api_key: str, state: str | None = None) -> list[dict[str, Any]]:
+    """Today's lines for [state], or for all of India."""
     records: list[dict[str, Any]] = []
     timeout = httpx.Timeout(TIMEOUT_SECONDS, connect=20.0)
     async with httpx.AsyncClient(headers=HEADERS, timeout=timeout) as client:
@@ -137,6 +155,13 @@ async def fetch_records(api_key: str, state: str = STATE) -> list[dict[str, Any]
     return records
 
 
+async def save(
+    db: SupabaseClient, table: str, rows: list[dict[str, Any]], on_conflict: str
+) -> None:
+    for start in range(0, len(rows), CHUNK):
+        await db.upsert(table, rows[start : start + CHUNK], on_conflict=on_conflict)
+
+
 async def main() -> int:
     missing = [
         name
@@ -147,21 +172,25 @@ async def main() -> int:
         print(f"Skipped: not set: {', '.join(missing)}")
         return 0
 
-    records = await fetch_records(settings.data_gov_api_key)
-    rows = to_price_rows(records)
-    print(f"{len(records)} records read, {len(rows)} prices for {STATE}")
-    if records and not rows:
-        # A quiet day is possible, a renamed column is too.
-        print(f"Nothing matched. Columns: {sorted(records[0])}")
-    live = to_live_rows(records, STATE)
-    print(f"{len(live)} lines for the live prices screen")
     db = SupabaseClient(settings.supabase_url, settings.supabase_key)
-    if rows:
-        await db.upsert("crop_prices", rows, on_conflict="crop,mandi,date")
-    if live:
-        await db.upsert(
-            "live_prices", live, on_conflict="market,commodity,variety,arrival_date"
-        )
+    # Odisha is saved first, so a failure on the long list does not lose it.
+    for state in (HOME_STATE, None):
+        records = await fetch_records(settings.data_gov_api_key, state)
+        rows, live = to_price_rows(records), to_live_rows(records, state)
+        print(f"{state or 'India'}: {len(records)} records, {len(rows)} prices, {len(live)} lines")
+        if records and not live:
+            # A quiet day is possible, a renamed column is too.
+            print(f"Nothing matched. Columns: {sorted(records[0])}")
+        await save(db, "crop_prices", rows, "crop,mandi,date")
+        await save(db, "live_prices", live, "market,commodity,variety,arrival_date")
+
+    def before(days: int) -> str:
+        return f"lt.{(date.today() - timedelta(days=days)).isoformat()}"
+
+    await db.prune(
+        "live_prices", {"state": f"neq.{HOME_STATE}", "arrival_date": before(KEEP_LIVE_DAYS)}
+    )
+    await db.prune("crop_prices", {"district": "ilike.*,*", "date": before(KEEP_PRICES_DAYS)})
     return 0
 
 

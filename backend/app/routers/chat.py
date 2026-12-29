@@ -23,6 +23,7 @@ class ChatIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=1000)
     language: Language | None = None
     district: str | None = None
+    state: str | None = None
 
 
 class ChatOut(BaseModel):
@@ -41,12 +42,16 @@ class VoiceChatOut(ChatOut):
 
 
 async def _answer(
-    text: str, language: str | None, district: str | None, db: Database | None
+    text: str,
+    language: str | None,
+    district: str | None,
+    state: str | None,
+    db: Database | None,
 ) -> agent.AgentReply:
     return await agent.answer(
         text,
         language=language or agent.detect_language(text),
-        district=find_district(district),
+        district=find_district(district, state),
         db=db,
     )
 
@@ -59,7 +64,7 @@ async def text_chat(
     text = body.text.strip()
     if not text:
         raise HTTPException(status_code=422, detail="The question is empty")
-    reply = await _answer(text, body.language, body.district, db)
+    reply = await _answer(text, body.language, body.district, body.state, db)
     return ChatOut(
         reply=reply.text,
         language=reply.language,
@@ -73,6 +78,7 @@ async def voice_chat(
     audio: UploadFile = File(...),
     language: Language | None = Form(default=None),
     district: str | None = Form(default=None),
+    state: str | None = Form(default=None),
     db: Database | None = Depends(get_optional_db),
 ) -> VoiceChatOut:
     """Transcribe a spoken question with Whisper, then answer it like /chat/text."""
@@ -90,7 +96,7 @@ async def voice_chat(
     if not transcript:
         raise HTTPException(status_code=422, detail="Could not transcribe audio")
 
-    reply = await _answer(transcript, language, district, db)
+    reply = await _answer(transcript, language, district, state, db)
     return VoiceChatOut(
         transcript=transcript,
         reply=reply.text,

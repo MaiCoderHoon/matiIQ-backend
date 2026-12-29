@@ -6,11 +6,20 @@ and the Sell Smart screen never disagree.
 
 from datetime import date, timedelta
 from enum import Enum
+from statistics import median
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 from app.db import Database
+from app.districts import (
+    DEFAULT_DISTRICT,
+    HOME_STATE,
+    District,
+    district_by_id,
+    districts_near,
+    road_km,
+)
 
 # Supabase returns at most 1000 rows, so ask for the newest ones.
 _MAX_ROWS = 1000
@@ -77,8 +86,13 @@ _SUPPORT = {
 }
 
 
-def support_price(crop: "Crop", today: date) -> SupportPrice | None:
-    """The government's rate for [crop], while it is buying."""
+def support_price(
+    crop: "Crop", today: date, state: str = HOME_STATE
+) -> SupportPrice | None:
+    """The government's rate for [crop], while it is buying. Only Odisha's is
+    known: every state adds its own amount and buys in its own months."""
+    if state != HOME_STATE:
+        return None
     support = _SUPPORT.get(crop.value)
     return support if support and support.starts <= today <= support.ends else None
 
@@ -131,11 +145,33 @@ def _day(price_row: dict[str, Any]) -> date:
     return date.fromisoformat(str(price_row["date"])[:10])
 
 
-async def load_market(db: Database, crop: Crop) -> CropMarket | None:
-    """One crop's price history and today's quotes, or None with no prices."""
+# What it costs to carry a quintal one km, where we have not measured it. An
+# estimate, like the distances there.
+_TRANSPORT_PER_KM = 1.25
+# The usual way to a mandi in the farmer's own district, also an estimate.
+_OWN_DISTRICT_KM = 20
+_FRESH_DAYS = 10
+_HISTORY_DAYS = 120
+_MOST_QUOTES = 6
+_TOO_GOOD = 1.6
+
+
+async def load_market(
+    db: Database, crop: Crop, place: District = DEFAULT_DISTRICT
+) -> CropMarket | None:
+    """One crop's price history and today's quotes near [place], or None with
+    no prices. Around Bargarh the mandis' road distances are measured."""
+    if place.id != DEFAULT_DISTRICT.id:
+        return await _load_nearby(db, crop, place)
     rows = await db.select(
         "crop_prices",
-        params={"crop": f"eq.{crop.value}", "order": "date.desc", "limit": str(_MAX_ROWS)},
+        params={
+            "crop": f"eq.{crop.value}",
+            # Other states' rows have "district, state" here.
+            "district": "not.ilike.*,*",
+            "order": "date.desc",
+            "limit": str(_MAX_ROWS),
+        },
     )
     if not rows:
         return None
@@ -180,6 +216,75 @@ async def load_market(db: Database, crop: Crop) -> CropMarket | None:
     )
 
 
+async def _load_nearby(db: Database, crop: Crop, place: District) -> CropMarket | None:
+    """The same from the mandis around any district, with distances worked out
+    from the middle of each district."""
+    if not place.located:
+        return None
+    districts = ",".join(f'"{d.id}"' for d in districts_near(place))
+    around = {"crop": f"eq.{crop.value}", "district": f"in.({districts})"}
+    latest = await db.select(
+        "crop_prices", params={**around, "order": "date.desc", "limit": "1"}
+    )
+    if not latest:
+        return None
+    newest = _day(latest[0])
+    since = (newest - timedelta(days=_FRESH_DAYS)).isoformat()
+    rows = await db.select(
+        "crop_prices",
+        params={
+            **around, "date": f"gte.{since}", "order": "date.desc", "limit": str(_MAX_ROWS)
+        },
+    )
+    rows.reverse()  # oldest first
+    by_mandi: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_mandi.setdefault(str(row["mandi"]), []).append(row)
+
+    mandis = {}
+    for name, prices in by_mandi.items():
+        town = name.partition(", ")[0]
+        home = district_by_id(str(prices[-1]["district"]))
+        mandis[name] = Mandi(
+            id=name.lower().replace(", ", "-").replace(" ", "-"),
+            names=_with_odia({"english": town}),
+            distanceKm=max(road_km(place, home), _OWN_DISTRICT_KM) if home else 0,
+            transportCostPerKm=_TRANSPORT_PER_KM,
+        )
+    # The nearest mandi that reports often, as its history has fewest gaps.
+    reference = min(
+        by_mandi, key=lambda name: (len(by_mandi[name]) < 4, mandis[name].distanceKm, name)
+    )
+    history = await db.select(
+        "crop_prices",
+        params={
+            "crop": f"eq.{crop.value}",
+            "mandi": f"eq.{reference}",
+            "date": f"gte.{(newest - timedelta(days=_HISTORY_DAYS)).isoformat()}",
+            "order": "date.desc",
+            "limit": str(_MAX_ROWS),
+        },
+    )
+    history.reverse()
+    quotes = [
+        MandiQuote(mandi=mandis[name], price=round(float(prices[-1]["price_per_quintal"])))
+        for name, prices in by_mandi.items()
+        if newest - _day(prices[-1]) <= _STALE_AFTER
+    ]
+    # The source has slips, like one mandi's paddy at twice everyone else's. A
+    # farmer must not be sent far for a price that is probably a mistake.
+    middle = median(q.price for q in quotes)
+    quotes = [q for q in quotes if len(quotes) < 4 or q.price <= middle * _TOO_GOOD]
+    return CropMarket(
+        crop=crop,
+        referenceMandi=mandis[reference],
+        history=[round(float(r["price_per_quintal"])) for r in history],
+        quotes=rank_by_net_price(quotes)[:_MOST_QUOTES],
+        asOf=_day(history[-1]),
+        historyDays=[_day(r) for r in history],
+    )
+
+
 # No distance: a farmer sells through the village's own PACS.
 _GOVERNMENT = Mandi(
     id="government-procurement",
@@ -191,11 +296,11 @@ _GOVERNMENT = Mandi(
 
 
 def with_procurement(
-    crop: Crop, market: CropMarket | None, today: date
+    crop: Crop, market: CropMarket | None, today: date, state: str = HOME_STATE
 ) -> CropMarket | None:
     """[market] with the government's rate when it is buying [crop]. A mandi
     price too old to act on is left out then, so only the rate is shown."""
-    support = support_price(crop, today)
+    support = support_price(crop, today, state)
     if support is None:
         return market
     quote = MandiQuote(mandi=_GOVERNMENT, price=support.rate)

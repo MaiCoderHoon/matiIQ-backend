@@ -4,7 +4,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from app.districts import find_district
+from app.districts import District, find_district
 from app.services.alerts import AlertOut, weather_alerts
 from app.services.weather import fetch_open_meteo
 
@@ -22,6 +22,11 @@ class WeatherOut(BaseModel):
     daily: dict[str, Any]
 
 
+def _require_located(place: District) -> None:
+    if not place.located:
+        raise HTTPException(status_code=404, detail="We do not know this district")
+
+
 async def _forecast(lat: float, lon: float) -> dict[str, Any]:
     try:
         return await fetch_open_meteo(lat, lon)
@@ -36,6 +41,7 @@ async def _forecast(lat: float, lon: float) -> dict[str, Any]:
 @router.get("/weather", response_model=WeatherOut)
 async def get_weather(
     district: str | None = Query(default=None, description="District name; Bargarh when left out"),
+    state: str | None = Query(default=None, max_length=60),
     lat: float | None = Query(default=None, ge=-90.0, le=90.0),
     lon: float | None = Query(default=None, ge=-180.0, le=180.0),
 ) -> WeatherOut:
@@ -43,9 +49,10 @@ async def get_weather(
     a point (lat and lon together)."""
     if (lat is None) != (lon is None):
         raise HTTPException(status_code=422, detail="Give both lat and lon, or neither")
-    place = find_district(district)
+    place = find_district(district, state)
     names = place.names if lat is None else None
     if lat is None or lon is None:
+        _require_located(place)
         lat, lon = place.latitude, place.longitude
     data = await _forecast(lat, lon)
     return WeatherOut(
@@ -61,9 +68,11 @@ async def get_weather(
 @router.get("/weather/alerts", response_model=list[AlertOut])
 async def get_weather_alerts(
     district: str | None = Query(default=None, description="District name; Bargarh when left out"),
+    state: str | None = Query(default=None, max_length=60),
 ) -> list[AlertOut]:
     """Rain and heat warnings for the next three days. Empty when there is
     nothing to warn about. GET /alerts has these and the price alerts."""
-    place = find_district(district)
+    place = find_district(district, state)
+    _require_located(place)
     data = await _forecast(place.latitude, place.longitude)
     return weather_alerts(data.get("daily") or {})

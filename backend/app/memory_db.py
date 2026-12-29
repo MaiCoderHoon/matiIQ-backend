@@ -24,6 +24,13 @@ def _matches(row: Row, column: str, condition: str) -> bool:
             ".*".join(re.escape(part) for part in target.split("*")), re.IGNORECASE
         )
         return pattern.fullmatch(str(row.get(column))) is not None
+    if operator == "in":
+        return str(row.get(column)) in re.findall(r'"([^"]*)"', target)
+    if operator == "not":
+        return not _matches(row, column, target)
+    if operator in ("lt", "gte"):
+        value = str(row.get(column))
+        return value < target if operator == "lt" else value >= target
     if operator != "eq":
         raise NotImplementedError(f"filter not supported in memory: {condition}")
     return str(row.get(column)) == target

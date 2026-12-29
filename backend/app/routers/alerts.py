@@ -17,6 +17,7 @@ router = APIRouter(tags=["alerts"])
 @router.get("/alerts", response_model=list[AlertOut])
 async def list_alerts(
     district: str | None = Query(default=None, description="District name; Bargarh when left out"),
+    state: str | None = Query(default=None, max_length=60),
     db: Database | None = Depends(get_optional_db),
 ) -> list[AlertOut]:
     """Weather warnings from the live forecast, and crops whose price is moving.
@@ -24,13 +25,14 @@ async def list_alerts(
     An empty list means there is nothing to warn about. When one source is down
     the other's alerts are still returned; 503 when both are.
     """
-    place = find_district(district)
+    place = find_district(district, state)
     alerts: list[AlertOut] = []
     failures = 0
 
     try:
-        weather = await fetch_open_meteo(place.latitude, place.longitude)
-        alerts += weather_alerts(weather.get("daily") or {})
+        if place.located:
+            weather = await fetch_open_meteo(place.latitude, place.longitude)
+            alerts += weather_alerts(weather.get("daily") or {})
     except Exception as exc:
         logger.warning("alerts: no weather: %s", type(exc).__name__)
         failures += 1
@@ -39,8 +41,8 @@ async def list_alerts(
         if db is None:
             raise RuntimeError("no database")
         for crop in Crop:
-            market = await load_market(db, crop)
-            alert = price_alert(market, date.today()) if market else None
+            market = await load_market(db, crop, place)
+            alert = price_alert(market, date.today(), place.state) if market else None
             if alert:
                 alerts.append(alert)
     except Exception as exc:

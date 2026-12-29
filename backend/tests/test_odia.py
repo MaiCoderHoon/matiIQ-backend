@@ -63,7 +63,7 @@ def test_a_model_that_says_it_does_not_know_is_not_used(client, monkeypatch) -> 
     monkeypatch.setattr(
         agent,
         "support_price",
-        lambda crop, day: market.SupportPrice(rate=3100, msp=2441, starts=day, ends=day),
+        lambda crop, day, state: market.SupportPrice(rate=3100, msp=2441, starts=day, ends=day),
     )
     assert "₹3,100" in _ask(client, "ମୁଁ ମୋ ଧାନ ବିକିବି କି?", language="or")["reply"]
 

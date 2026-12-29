@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     groq_vision_model: str = "qwen/qwen3.8-27b"
     groq_speech_model: str = "whisper-large-v3-turbo"
     gemini_model: str = "gemini-3.8-flash"
+    # Asked in turn when [gemini_model] is busy.
+    gemini_backup_models: str = "gemini-3.5-flash,gemini-3.1-flash-lite"
     gemini_speech_model: str = "gemini-3.8-flash-lite-tts"
 
     # Serves in-memory SAMPLE data instead of Supabase. Never set this by

@@ -17,6 +17,8 @@ GEMINI_SPEECH_URL = "https://generativelanguage.googleapis.com/v1beta/interactio
 
 Messages = list[dict[str, Any]]
 
+_BUSY = (429, 500, 503)
+
 
 class LLMUnavailableError(Exception):
     """Raised when all configured LLM providers fail."""
@@ -43,12 +45,18 @@ async def _groq_chat(payload: dict[str, Any], timeout: float) -> str:
 async def _gemini(payload: dict[str, Any], timeout: float) -> str:
     # The key goes in a header: in the URL it would end up in request logs.
     api_key = settings.require("GEMINI_API_KEY")
+    models = [settings.gemini_model, *settings.gemini_backup_models.split(",")]
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(
-            f"{GEMINI_URL}/{settings.gemini_model}:generateContent",
-            headers={"x-goog-api-key": api_key},
-            json=payload,
-        )
+        for i, model in enumerate(models):
+            resp = await client.post(
+                f"{GEMINI_URL}/{model.strip()}:generateContent",
+                headers={"x-goog-api-key": api_key},
+                json=payload,
+            )
+            # A busy or used-up model says so at once, and another may answer.
+            if resp.status_code not in _BUSY or i == len(models) - 1:
+                break
+            logger.warning("%s is busy (HTTP %s), trying the next", model, resp.status_code)
         resp.raise_for_status()
     parts = resp.json()["candidates"][0]["content"]["parts"]
     return "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()

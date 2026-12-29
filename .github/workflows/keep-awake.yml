@@ -1,0 +1,32 @@
+name: keep server awake
+
+# The free server sleeps after 15 minutes with no requests, and then takes most
+# of a minute to answer. This asks it for /health every 10 minutes on the
+# hackathon day, 7 January, from 7:30 am to about 6:30 pm in India. Run it by
+# hand before a rehearsal.
+on:
+  schedule:
+    - cron: "0 2 7 1 *"
+    - cron: "30 7 7 1 *"
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "How many hours (1 to 5)"
+        default: "2"
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - env:
+          HOURS: ${{ inputs.hours || '5.5' }}
+        run: |
+          rounds=$(awk -v h="$HOURS" 'BEGIN { print int(h * 6) }')
+          for _ in $(seq 1 "$rounds"); do
+            curl -s -m 90 -o /dev/null -w "%{http_code} in %{time_total}s\n" \
+              https://matiiq-backend.onrender.com/health || true
+            sleep 600
+          done

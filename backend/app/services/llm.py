@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 import re
@@ -12,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 GROQ_URL = "https://api.groq.com/openai/v1"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_SPEECH_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 Messages = list[dict[str, Any]]
 
@@ -152,7 +154,12 @@ async def transcribe_audio(
     content_type: str = "audio/m4a",
     language: str | None = None,
 ) -> str:
-    """Transcribe voice audio using Groq Whisper."""
+    """Transcribe voice audio using Groq Whisper, or Gemini for Odia."""
+    if language == "or" and settings.gemini_api_key:
+        try:
+            return await _gemini_transcribe_odia(audio_bytes, content_type)
+        except Exception as exc:
+            logger.warning("gemini transcription failed: %s", describe_error(exc))
     api_key = settings.require("GROQ_API_KEY")
     data: dict[str, str] = {
         "model": settings.groq_speech_model,
@@ -174,6 +181,60 @@ async def transcribe_audio(
         )
         resp.raise_for_status()
     return str(resp.json().get("text", "")).strip()
+
+
+async def _gemini_transcribe_odia(audio_bytes: bytes, content_type: str) -> str:
+    """Whisper does not know Odia, and writes it down as another language."""
+    text = await _gemini(
+        {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "text": "An Odia-speaking farmer asks a question in this recording, likely about "
+                            "crops, mandi prices or weather. Write down exactly what they say, in Odia "
+                            "script. Reply with only their words, or NONE if nobody speaks."
+                        },
+                        {
+                            "inline_data": {
+                                "mime_type": content_type,
+                                "data": base64.b64encode(audio_bytes).decode(),
+                            }
+                        },
+                    ],
+                }
+            ],
+            "generationConfig": {"temperature": 0},
+        },
+        timeout=30.0,
+    )
+    return "" if text.strip(" .").upper() == "NONE" else text
+
+
+async def gemini_speech(text: str) -> bytes:
+    """[text] read aloud, as a WAV file. The model hears the language itself."""
+    api_key = settings.require("GEMINI_API_KEY")
+    # The app gives up after 20 seconds.
+    async with httpx.AsyncClient(timeout=18.0) as client:
+        resp = await client.post(
+            GEMINI_SPEECH_URL,
+            headers={"x-goog-api-key": api_key},
+            json={
+                "model": settings.gemini_speech_model,
+                "input": [{"type": "user_input", "content": [{"type": "text", "text": text}]}],
+                "response_format": {"type": "audio"},
+                "generation_config": {"speech_config": [{"voice": "Kore"}]},
+            },
+        )
+        resp.raise_for_status()
+    clips = [
+        part["data"]
+        for step in resp.json()["steps"]
+        for part in step.get("content") or []
+        if part.get("type") == "audio"
+    ]
+    return base64.b64decode(clips[-1])
 
 
 def describe_error(exc: Exception) -> str:

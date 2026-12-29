@@ -1,13 +1,13 @@
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from app.db import Database, get_optional_db
 from app.districts import find_district
 from app.services import agent
-from app.services.llm import describe_error, transcribe_audio
+from app.services.llm import describe_error, gemini_speech, transcribe_audio
 from app.services.market import Crop
 from app.uploads import read_upload
 
@@ -98,3 +98,32 @@ async def voice_chat(
         provider=reply.provider,
         verdictCrop=reply.verdict_crop,
     )
+
+
+class SpeakIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1000)
+    language: Language
+
+
+# Answers already read out, so hearing one again costs no quota.
+_SPOKEN_MAX = 30
+_spoken: dict[str, bytes] = {}
+
+
+@router.post("/speak", response_class=Response)
+async def speak(body: SpeakIn) -> Response:
+    """An answer read aloud, as WAV. Only for Odia, which phones have no voice
+    for. For any other language the app uses the phone's own voice."""
+    if body.language != "or":
+        raise HTTPException(status_code=501, detail="Use the phone's voice")
+    audio = _spoken.get(body.text)
+    if audio is None:
+        try:
+            audio = await gemini_speech(body.text)
+        except Exception as exc:
+            logger.warning("speech failed: %s", describe_error(exc))
+            raise HTTPException(status_code=503, detail="Speech service unavailable") from exc
+        if len(_spoken) >= _SPOKEN_MAX:
+            _spoken.pop(next(iter(_spoken)))
+        _spoken[body.text] = audio
+    return Response(content=audio, media_type="audio/wav")

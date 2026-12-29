@@ -73,6 +73,13 @@ class InMemoryDb:
                 self._update_pool_total(row["pool_id"])
         return added
 
+    async def delete(self, table: str, params: dict[str, str]) -> list[Row]:
+        if not params:
+            raise ValueError("delete needs a filter")
+        gone = self._filter(table, params)
+        self.tables[table] = [r for r in self.tables[table] if r not in gone]
+        return deepcopy(gone)
+
     async def upsert(
         self,
         table: str,

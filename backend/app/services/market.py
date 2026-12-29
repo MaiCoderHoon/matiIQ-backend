@@ -43,6 +43,8 @@ class Mandi(BaseModel):
     names: dict[str, str]
     distanceKm: int
     transportCostPerKm: float
+    # "procurement" for the government's buying, which the app words apart.
+    kind: str = "market"
 
 
 class MandiQuote(BaseModel):
@@ -91,6 +93,8 @@ class CropMarket(BaseModel):
     # The day of each price in [history]. Not sent to the app. Empty means one
     # price a day with no gaps, as in the sample data.
     historyDays: list[date] = Field(default_factory=list, exclude=True)
+    # The government's rate, while it is buying this crop.
+    procurement: MandiQuote | None = None
 
 
 class Verdict(BaseModel):
@@ -162,6 +166,37 @@ async def load_market(db: Database, crop: Crop) -> CropMarket | None:
         asOf=_day(by_mandi[reference][-1]),
         historyDays=[_day(r) for r in by_mandi[reference]],
     )
+
+
+# No distance: a farmer sells through the village's own PACS.
+_GOVERNMENT = Mandi(
+    id="government-procurement",
+    names={"english": "Government procurement", "hindi": "सरकारी खरीद"},
+    distanceKm=0,
+    transportCostPerKm=0,
+    kind="procurement",
+)
+
+
+def with_procurement(
+    crop: Crop, market: CropMarket | None, today: date
+) -> CropMarket | None:
+    """[market] with the government's rate when it is buying [crop]. A mandi
+    price too old to act on is left out then, so only the rate is shown."""
+    support = support_price(crop, today)
+    if support is None:
+        return market
+    quote = MandiQuote(mandi=_GOVERNMENT, price=support.rate)
+    if market is None or not is_current(market, today):
+        return CropMarket(
+            crop=crop,
+            referenceMandi=_GOVERNMENT,
+            history=[],
+            quotes=[],
+            asOf=today,
+            procurement=quote,
+        )
+    return market.model_copy(update={"procurement": quote})
 
 
 def is_current(market: CropMarket, today: date) -> bool:

@@ -1,8 +1,10 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.db import Database, get_db
 from app.services.live_prices import LivePrices, load_live_prices
-from app.services.market import Crop, CropMarket, load_market
+from app.services.market import Crop, CropMarket, load_market, with_procurement
 
 router = APIRouter(prefix="/mandis", tags=["mandis"])
 
@@ -13,7 +15,7 @@ async def get_mandi_prices(
     db: Database = Depends(get_db),
 ) -> CropMarket:
     """Return market history and latest mandi quotes matching MandiRepository.market(crop)."""
-    market = await load_market(db, crop)
+    market = with_procurement(crop, await load_market(db, crop), date.today())
     if market is None:
         raise HTTPException(status_code=404, detail=f"No prices found for crop: {crop.value}")
     return market

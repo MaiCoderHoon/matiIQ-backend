@@ -40,18 +40,18 @@ class SoilCrop(str, Enum):
 
 
 CROP_NAMES = {
-    SoilCrop.paddy: {"en": "paddy", "hi": "धान"},
-    SoilCrop.maize: {"en": "maize", "hi": "मक्का"},
-    SoilCrop.groundnut: {"en": "groundnut", "hi": "मूंगफली"},
-    SoilCrop.wheat: {"en": "wheat", "hi": "गेहूं"},
-    SoilCrop.mustard: {"en": "mustard", "hi": "सरसों"},
-    SoilCrop.chickpea: {"en": "chickpea", "hi": "चना"},
-    SoilCrop.moong: {"en": "moong", "hi": "मूंग"},
+    SoilCrop.paddy: {"en": "paddy", "hi": "धान", "or": "ଧାନ"},
+    SoilCrop.maize: {"en": "maize", "hi": "मक्का", "or": "ମକା"},
+    SoilCrop.groundnut: {"en": "groundnut", "hi": "मूंगफली", "or": "ଚିନାବାଦାମ"},
+    SoilCrop.wheat: {"en": "wheat", "hi": "गेहूं", "or": "ଗହମ"},
+    SoilCrop.mustard: {"en": "mustard", "hi": "सरसों", "or": "ସୋରିଷ"},
+    SoilCrop.chickpea: {"en": "chickpea", "hi": "चना", "or": "ବୁଟ"},
+    SoilCrop.moong: {"en": "moong", "hi": "मूंग", "or": "ମୁଗ"},
 }
 SEASON_NAMES = {
-    Season.kharif: {"en": "kharif (monsoon)", "hi": "खरीफ़"},
-    Season.rabi: {"en": "rabi (winter)", "hi": "रबी"},
-    Season.zaid: {"en": "zaid (summer)", "hi": "ज़ायद"},
+    Season.kharif: {"en": "kharif (monsoon)", "hi": "खरीफ़", "or": "ଖରିଫ"},
+    Season.rabi: {"en": "rabi (winter)", "hi": "रबी", "or": "ରବି"},
+    Season.zaid: {"en": "zaid (summer)", "hi": "ज़ायद", "or": "ଜାଇଦ"},
 }
 
 Range = tuple[float, float]

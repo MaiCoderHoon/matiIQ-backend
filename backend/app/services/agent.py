@@ -54,29 +54,31 @@ _INTENTS: dict[str, tuple[str, ...]] = {
         "fungicide", "medicine", "dose", "dawa", "dawai", "rog", "keeda", "patta", "patte",
         "बीमारी", "रोग", "पीले", "पीला", "पत्ते", "पत्ती", "पत्तियां", "धब्ब", "कीट", "कीड",
         "ब्लास्ट", "झुलसा", "दवा", "छिडक", "स्प्रे",
-        "ରୋଗ", "ପୋକ", "রোগ", "পোকা", "తెగులు", "పురుగు", "फवारणी",
+        "ରୋଗ", "ପୋକ", "କୀଟ", "ଦାଗ", "ହଳଦିଆ", "ପତ୍ର", "ଔଷଧ", "রোগ", "পোকা", "తెగులు", "పురుగు", "फवारणी",
     ),
     "sell": (
         "sell", "selling", "wait", "hold", "store", "bechna", "bechu", "bechun", "beche",
         "bech", "becho", "बेच", "बिक्री", "रुक", "रोक",
-        "ବିକ୍ରି", "বিক্রি", "అమ్మ", "विकू", "विक्री",
+        "ବିକ୍ରି", "ବିକ୍ରୟ", "ବିକି", "ବିକନ୍ତୁ", "ବିକୁ", "বিক্রি", "అమ్మ", "विकू", "विक्री",
     ),
     "price": (
         "price", "prices", "rate", "rates", "mandi", "market", "bhav", "bhaav", "daam", "dam",
-        "kimat", "भाव", "कीमत", "दाम", "रेट", "मंडी", "मण्डी", "ଦାମ", "দাম", "ధర", "किंमत",
+        "kimat", "भाव", "कीमत", "दाम", "रेट", "मंडी", "मण्डी", "ଦାମ", "ଦର କେତେ", "ମଣ୍ଡି", "দাম", "ధర", "किंमत",
     ),
     "weather": (
         "weather", "rain", "rains", "raining", "temperature", "forecast", "hot", "cold",
         "mausam", "barish", "baarish", "मौसम", "बारिश", "वर्षा", "तापमान", "गर्मी", "ठंड",
-        "ବର୍ଷା", "ପାଣିପାଗ", "বৃষ্টি", "আবহাওয়া", "వర్షం", "వాతావరణ", "पाऊस", "हवामान",
+        "ବର୍ଷା", "ପାଗ", "ତାପମାତ୍ରା", "বৃষ্টি", "আবহাওয়া", "వర్షం", "వాతావరణ", "पाऊस", "हवामान",
     ),
     "schemes": (
         "scheme", "schemes", "subsidy", "loan", "insurance", "government", "kisan credit",
         "yojana", "bima", "karz", "sarkari", "योजना", "सब्सिडी", "लोन", "कर्ज", "बीमा", "सरकार",
+        "ଯୋଜନା", "ସବସିଡି", "ଋଣ", "ବୀମା", "ସରକାର",
     ),
     "soil": (
         "soil", "fertiliser", "fertilizer", "grow", "sow", "sowing", "plant", "mitti", "khad",
         "मिट्टी", "मिटटी", "खाद", "उर्वरक", "बुवाई", "बोना", "उगा",
+        "ମାଟି", "ବୁଣି", "ଲଗାଇ", "କେଉଁ ଫସଲ", "କି ଫସଲ",
     ),
 }
 
@@ -97,11 +99,11 @@ _CROPS: dict[Crop, tuple[str, ...]] = {
     ),
 }
 _CROP_NAMES = {
-    Crop.paddy: {"en": "Paddy", "hi": "धान"},
-    Crop.wheat: {"en": "Wheat", "hi": "गेहूं"},
-    Crop.maize: {"en": "Maize", "hi": "मक्का"},
-    Crop.tomato: {"en": "Tomato", "hi": "टमाटर"},
-    Crop.onion: {"en": "Onion", "hi": "प्याज"},
+    Crop.paddy: {"en": "Paddy", "hi": "धान", "or": "ଧାନ"},
+    Crop.wheat: {"en": "Wheat", "hi": "गेहूं", "or": "ଗହମ"},
+    Crop.maize: {"en": "Maize", "hi": "मक्का", "or": "ମକା"},
+    Crop.tomato: {"en": "Tomato", "hi": "टमाटर", "or": "ଟମାଟ"},
+    Crop.onion: {"en": "Onion", "hi": "प्याज", "or": "ପିଆଜ"},
 }
 
 # How the model is told to write each of the app's languages.
@@ -115,7 +117,15 @@ _LANGUAGES = {
 }
 # The languages the fixed sentences are written in. The rest fall back to
 # English, as the app does.
-_RULE_LANGUAGES = ("en", "hi")
+_RULE_LANGUAGES = ("en", "hi", "or")
+# The languages whose words for money and medicine is_grounded knows well.
+_WELL_KNOWN_LANGUAGES = ("en", "hi")
+
+# The database has place names in English and Hindi only.
+_PLACES_OR = {
+    "Attabira": "ଅତାବିରା", "Bargarh": "ବରଗଡ଼", "Padampur": "ପଦ୍ମପୁର", "Sambalpur": "ସମ୍ବଲପୁର",
+    "Jharsuguda": "ଝାରସୁଗୁଡ଼ା", "Koraput": "କୋରାପୁଟ",
+}
 
 _SYSTEM_PROMPT = """\
 You are BhoomiIQ, a farming assistant for small farmers in India. Your answer is
@@ -206,6 +216,8 @@ def detect_crops(question: str) -> list[Crop]:
 
 
 def detect_language(text: str) -> str:
+    if re.search(r"[\u0b00-\u0b7f]", text):
+        return "or"
     return "hi" if re.search(r"[ऀ-ॿ]", text) else "en"
 
 
@@ -377,7 +389,7 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
     any other language every number has to be in the facts."""
     if _DOSE.search(reply):
         return False
-    strict = language not in _RULE_LANGUAGES
+    strict = language not in _WELL_KNOWN_LANGUAGES
     if strict and _DRAFT_DOSE.search(reply):
         return False
     known = {
@@ -412,6 +424,8 @@ def _rupees(amount: float) -> str:
 
 
 def _name(names: dict[str, str], language: str) -> str:
+    if language == "or" and names.get("english") in _PLACES_OR:
+        return _PLACES_OR[names["english"]]
     return (names.get("hindi") if language == "hi" else None) or names.get("english") or ""
 
 
@@ -468,34 +482,35 @@ def _market_sentence(market: CropMarket, language: str, *, advised_to_wait: bool
     mandi is for a farmer who cannot."""
     crop = _CROP_NAMES[market.crop][language]
     price, mandi = _rupees(market.history[-1]), _name(market.referenceMandi.names, language)
-    text = (
-        f"{mandi} मंडी में {crop} का भाव {price} प्रति क्विंटल है।"
-        if language == "hi"
-        else f"{crop} is {price} per quintal at {mandi} mandi."
-    )
     if market.asOf < date.today():
-        day = market.asOf.day
-        text = (
-            f"{day} {_MONTHS_HI[market.asOf.month - 1]} को {mandi} मंडी में {crop} का भाव {price} प्रति क्विंटल था।"
-            if language == "hi"
-            else f"{crop} was {price} per quintal at {mandi} mandi on {day} {market.asOf:%B}."
-        )
+        day = f"{market.asOf.day} {_MONTHS[language][market.asOf.month - 1]}"
+        text = {
+            "en": f"{crop} was {price} per quintal at {mandi} mandi on {day}.",
+            "hi": f"{day} को {mandi} मंडी में {crop} का भाव {price} प्रति क्विंटल था।",
+            "or": f"{day} ରେ {mandi} ମଣ୍ଡିରେ {crop}ର ଦାମ କ୍ୱିଣ୍ଟାଲ ପ୍ରତି {price} ଥିଲା।",
+        }[language]
+    else:
+        text = {
+            "en": f"{crop} is {price} per quintal at {mandi} mandi.",
+            "hi": f"{mandi} मंडी में {crop} का भाव {price} प्रति क्विंटल है।",
+            "or": f"{mandi} ମଣ୍ଡିରେ {crop}ର ଦାମ କ୍ୱିଣ୍ଟାଲ ପ୍ରତି {price} ଅଛି।",
+        }[language]
     ranked = rank_by_net_price(market.quotes)
     if not ranked:
         return text
     best = ranked[0]
     place, net, km = _name(best.mandi.names, language), _rupees(best.net_price), best.mandi.distanceKm
     if advised_to_wait:
-        return text + (
-            f" अगर अभी बेचना हो, तो ढुलाई का खर्च निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा: {net} प्रति क्विंटल, {km} किमी दूर।"
-            if language == "hi"
-            else f" If you need to sell now, you keep the most at {place} after transport: {net} per quintal, {km} km away."
-        )
-    return text + (
-        f" ढुलाई का खर्च निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा: {net} प्रति क्विंटल, {km} किमी दूर।"
-        if language == "hi"
-        else f" After transport you keep the most at {place}: {net} per quintal, {km} km away."
-    )
+        return text + {
+            "en": f" If you need to sell now, you keep the most at {place} after transport: {net} per quintal, {km} km away.",
+            "hi": f" अगर अभी बेचना हो, तो ढुलाई का खर्च निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा: {net} प्रति क्विंटल, {km} किमी दूर।",
+            "or": f" ଯଦି ଏବେ ବିକିବାକୁ ପଡ଼େ, ପରିବହନ ଖର୍ଚ୍ଚ ବାଦ ଦେଇ ସବୁଠାରୁ ଅଧିକ {place} ମଣ୍ଡିରେ ମିଳିବ: କ୍ୱିଣ୍ଟାଲ ପ୍ରତି {net}, {km} କିମି ଦୂରରେ।",
+        }[language]
+    return text + {
+        "en": f" After transport you keep the most at {place}: {net} per quintal, {km} km away.",
+        "hi": f" ढुलाई का खर्च निकालकर सबसे ज़्यादा {place} मंडी में मिलेगा: {net} प्रति क्विंटल, {km} किमी दूर।",
+        "or": f" ପରିବହନ ଖର୍ଚ୍ଚ ବାଦ ଦେଇ ସବୁଠାରୁ ଅଧିକ {place} ମଣ୍ଡିରେ ମିଳିବ: କ୍ୱିଣ୍ଟାଲ ପ୍ରତି {net}, {km} କିମି ଦୂରରେ।",
+    }[language]
 
 
 def _support_sentence(support: SupportPrice, language: str) -> str:
@@ -505,6 +520,12 @@ def _support_sentence(support: SupportPrice, language: str) -> str:
             f"ओडिशा में सरकार साधारण धान {rate} प्रति क्विंटल पर खरीदती है, जिसमें MSP और राज्य की सहायता दोनों हैं। "
             f"खरीद {end.day} {_MONTHS_HI[end.month - 1]} तक है और पंजीकृत किसानों के लिए है। इससे कम में न बेचें। "
             "पंजीकरण और बेचने की तारीख अपने PACS में पूछें।"
+        )
+    if language == "or":
+        return (
+            f"ଓଡ଼ିଶାରେ ସରକାର ସାଧାରଣ ଧାନ କ୍ୱିଣ୍ଟାଲ ପ୍ରତି {rate} ରେ କିଣନ୍ତି। ଏଥିରେ MSP ଏବଂ ରାଜ୍ୟ ସହାୟତା ଦୁଇଟି ଯାକ ଅଛି। "
+            f"ପଞ୍ଜୀକୃତ ଚାଷୀଙ୍କଠାରୁ {end.day} {_MONTHS['or'][end.month - 1]} ପର୍ଯ୍ୟନ୍ତ କିଣାଯିବ। ଏହାଠାରୁ କମରେ ବିକନ୍ତୁ ନାହିଁ। "
+            "ପଞ୍ଜୀକରଣ ଏବଂ ବିକିବା ତାରିଖ ବିଷୟରେ ଆପଣଙ୍କ PACS ରେ ପଚାରନ୍ତୁ।"
         )
     return (
         f"The government in Odisha buys common paddy at {rate} per quintal, which is the MSP and the state's "
@@ -519,14 +540,18 @@ _VERDICTS = {
         "within a week, so you can wait a few days if your crop will keep.",
         "hi": "{mandi} में भाव वहां के सामान्य भाव से काफ़ी कम है, और ऐसी गिरावट अक्सर हफ़्ते भर में सुधर जाती है, "
         "इसलिए फसल ख़राब न हो तो कुछ दिन रुक सकते हैं।",
+        "or": "{mandi} ରେ ଦାମ ସେଠାକାର ସାଧାରଣ ଦାମଠାରୁ ବହୁତ କମ ଅଛି। ଏପରି ଦାମ ଅନେକ ସମୟରେ ସପ୍ତାହକ ଭିତରେ ସୁଧୁରିଯାଏ, "
+        "ତେଣୁ ଫସଲ ନଷ୍ଟ ନ ହେଲେ କିଛି ଦିନ ଅପେକ୍ଷା କରିପାରିବେ।",
     },
     "normal": {
         "en": "The price is close to its usual level, and waiting is not likely to pay more, so this is a good time to sell.",
         "hi": "भाव अपने सामान्य स्तर के पास है और रुकने से ज़्यादा मिलने की संभावना कम है, इसलिए अभी बेचना ठीक है।",
+        "or": "ଦାମ ସାଧାରଣ ସ୍ତର ପାଖରେ ଅଛି, ଅପେକ୍ଷା କଲେ ଅଧିକ ମିଳିବା ସମ୍ଭାବନା କମ, ତେଣୁ ଏବେ ବିକିବା ଠିକ୍।",
     },
     "high": {
         "en": "The price is well above its usual level, so this is a good time to sell before it settles back.",
         "hi": "भाव सामान्य से काफ़ी ऊपर है, इसलिए वापस गिरने से पहले अभी बेचना अच्छा है।",
+        "or": "ଦାମ ସାଧାରଣ ଠାରୁ ବହୁତ ଅଧିକ ଅଛି, ତେଣୁ ଦାମ କମିବା ପୂର୍ବରୁ ଏବେ ବିକିବା ଭଲ।",
     },
 }
 _FIXED = {
@@ -537,33 +562,46 @@ _FIXED = {
         "hi": "छिड़काव से पहले नज़दीकी KVK से पूछें कि कौन सी दवा और कितनी डालनी है। "
         f"या किसान कॉल सेंटर पर मुफ़्त फ़ोन करें: {KISAN_CALL_CENTRE}। "
         "छिड़काव शाम को या सुबह जल्दी करें, बारिश से पहले नहीं।",
+        "or": "ସ୍ପ୍ରେ କରିବା ପୂର୍ବରୁ ନିକଟସ୍ଥ KVK କୁ ପଚାରନ୍ତୁ, କେଉଁ ଔଷଧ ଏବଂ କେତେ ଦେବେ। "
+        f"କିମ୍ବା କିଷାନ କଲ୍ ସେଣ୍ଟରକୁ ମାଗଣାରେ ଫୋନ୍ କରନ୍ତୁ: {KISAN_CALL_CENTRE}। "
+        "ସନ୍ଧ୍ୟାରେ କିମ୍ବା ସକାଳୁ ସ୍ପ୍ରେ କରନ୍ତୁ, ବର୍ଷା ପୂର୍ବରୁ ନୁହେଁ।",
     },
     "disease": {
         "en": "Take a clear photo of the sick leaf in Crop Doctor. Do not spray until your nearest "
         f"KVK confirms the problem. You can also call the Kisan Call Centre free on {KISAN_CALL_CENTRE}.",
         "hi": "फसल डॉक्टर में बीमार पत्ते की साफ़ फ़ोटो लें। जब तक नज़दीकी KVK पुष्टि न करे, छिड़काव न करें। "
         f"किसान कॉल सेंटर पर मुफ़्त फ़ोन भी कर सकते हैं: {KISAN_CALL_CENTRE}।",
+        "or": "ଫସଲ ଡାକ୍ତରରେ ରୋଗୀ ପତ୍ରର ସ୍ପଷ୍ଟ ଫଟୋ ନିଅନ୍ତୁ। ନିକଟସ୍ଥ KVK ନିଶ୍ଚିତ ନ କରିବା ପର୍ଯ୍ୟନ୍ତ ସ୍ପ୍ରେ କରନ୍ତୁ ନାହିଁ। "
+        f"କିଷାନ କଲ୍ ସେଣ୍ଟରକୁ ମାଗଣାରେ ଫୋନ୍ ମଧ୍ୟ କରିପାରିବେ: {KISAN_CALL_CENTRE}।",
     },
     "no_prices": {
         "en": "I do not have today's prices for that right now. Please ask again in a while.",
         "hi": "अभी मेरे पास इसका आज का भाव नहीं है। कृपया थोड़ी देर बाद पूछें।",
+        "or": "ଏବେ ମୋ ପାଖରେ ଏହାର ଆଜିର ଦାମ ନାହିଁ। ଦୟାକରି କିଛି ସମୟ ପରେ ପଚାରନ୍ତୁ।",
     },
     "no_weather": {
         "en": "I could not get the weather just now. Please ask again in a while.",
         "hi": "अभी मौसम की जानकारी नहीं मिल पाई। कृपया थोड़ी देर बाद पूछें।",
+        "or": "ଏବେ ପାଣିପାଗ ସୂଚନା ମିଳିଲା ନାହିଁ। ଦୟାକରି କିଛି ସମୟ ପରେ ପଚାରନ୍ତୁ।",
     },
     "rain": {
         "en": " Put off spraying and keep your harvest covered.",
         "hi": " छिड़काव टाल दें और कटी फसल ढककर रखें।",
+        "or": " ଏବେ ସ୍ପ୍ରେ କରନ୍ତୁ ନାହିଁ ଏବଂ କଟା ଫସଲ ଘୋଡ଼ାଇ ରଖନ୍ତୁ।",
     },
     "help": {
         "en": "I can help with mandi prices, when to sell, the weather, your soil, government schemes "
         "and crop problems. Try asking: what is the price of paddy today?",
         "hi": "मैं मंडी भाव, कब बेचें, मौसम, मिट्टी, सरकारी योजनाओं और फसल की बीमारी में मदद कर सकता हूं। "
         "पूछकर देखें: आज धान का भाव क्या है?",
+        "or": "ମୁଁ ମଣ୍ଡି ଦାମ, କେବେ ବିକିବେ, ପାଣିପାଗ, ମାଟି, ସରକାରୀ ଯୋଜନା ଏବଂ ଫସଲ ରୋଗ ବିଷୟରେ ସାହାଯ୍ୟ କରିପାରିବି। "
+        "ପଚାରି ଦେଖନ୍ତୁ: ଆଜି ଧାନର ଦାମ କେତେ?",
     },
 }
-_TEXTURES = {"sandy": "बलुई", "loam": "दोमट", "clay": "चिकनी"}
+_TEXTURES = {
+    "hi": {"sandy": "बलुई", "loam": "दोमट", "clay": "चिकनी"},
+    "or": {"sandy": "ବାଲିଆ", "loam": "ଦୋରସା", "clay": "ଚିକିଟା"},
+}
 
 
 def _weather_sentence(facts: Facts, language: str) -> str:
@@ -573,11 +611,11 @@ def _weather_sentence(facts: Facts, language: str) -> str:
     if not highs or rain is None:
         return _FIXED["no_weather"][language]
     place, high = _name(facts.district.names, language), round(max(highs))
-    text = (
-        f"{place} में अगले तीन दिन तापमान {high}°C तक रहेगा और लगभग {rain:g} मिमी बारिश हो सकती है।"
-        if language == "hi"
-        else f"In {place} the next three days reach {high}°C, with about {rain:g} mm of rain."
-    )
+    text = {
+        "en": f"In {place} the next three days reach {high}°C, with about {rain:g} mm of rain.",
+        "hi": f"{place} में अगले तीन दिन तापमान {high}°C तक रहेगा और लगभग {rain:g} मिमी बारिश हो सकती है।",
+        "or": f"{place}ରେ ଆସନ୍ତା ତିନି ଦିନ ତାପମାତ୍ରା {high}°C ପର୍ଯ୍ୟନ୍ତ ରହିବ ଏବଂ ପାଖାପାଖି {rain:g} ମିମି ବର୍ଷା ହୋଇପାରେ।",
+    }[language]
     return text + (_FIXED["rain"][language] if rain >= _RAIN_MATTERS_MM else "")
 
 
@@ -618,7 +656,7 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
         wait = advice.forecast is not None and advice.forecast.heavyRainSoon
         if language == "hi":
             return (
-                f"{place} की मिट्टी आमतौर पर {_TEXTURES.get(texture, texture)} है और उसका pH {ph} है। "
+                f"{place} की मिट्टी आमतौर पर {_TEXTURES['hi'].get(texture, texture)} है और उसका pH {ph} है। "
                 + (
                     f"{season} के मौसम में इसके लिए सही फसलें: {names}। "
                     if names
@@ -626,6 +664,17 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
                 )
                 + ("अगले तीन दिन भारी बारिश हो सकती है, इसलिए अभी बुवाई न करें। " if wait else "")
                 + "बोने से पहले KVK में मिट्टी की जांच करा लें।"
+            )
+        if language == "or":
+            return (
+                f"{place}ର ମାଟି ସାଧାରଣତଃ {_TEXTURES['or'].get(texture, texture)} ଏବଂ ଏହାର pH {ph}। "
+                + (
+                    f"{season} ଋତୁରେ ଏଥିପାଇଁ ଉପଯୁକ୍ତ ଫସଲ: {names}। "
+                    if names
+                    else "ଉପଯୁକ୍ତ ଫସଲ ମାଟି ଓ ଫସଲ ପରାମର୍ଶରେ ଦେଖନ୍ତୁ। "
+                )
+                + ("ଆସନ୍ତା ତିନି ଦିନରେ ପ୍ରବଳ ବର୍ଷା ହୋଇପାରେ, ତେଣୁ ଏବେ ବୁଣନ୍ତୁ ନାହିଁ। " if wait else "")
+                + "ବୁଣିବା ପୂର୍ବରୁ KVK ରେ ନିଜ ମାଟି ପରୀକ୍ଷା କରାନ୍ତୁ।"
             )
         return (
             f"Soil in {place} is mostly {texture} with a pH of {ph}. "
@@ -643,6 +692,11 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
             return (
                 f"इन योजनाओं के बारे में देखें: {names}। आप किसके पात्र हैं, यह सरकारी योजनाएं में देखें "
                 "और नज़दीकी कॉमन सर्विस सेंटर पर पुष्टि करें।"
+            )
+        if language == "or":
+            return (
+                f"ଏହି ଯୋଜନାଗୁଡ଼ିକ ଦେଖନ୍ତୁ: {names}। ଆପଣ କେଉଁଥିପାଇଁ ଯୋଗ୍ୟ, ତାହା ଆପର ଯୋଜନା ଖୋଜନ୍ତୁ ରେ ଦେଖନ୍ତୁ "
+                "ଏବଂ ନିକଟସ୍ଥ କମନ୍ ସର୍ଭିସ୍ ସେଣ୍ଟରରେ ନିଶ୍ଚିତ କରନ୍ତୁ।"
             )
         return (
             f"Schemes to look at: {names}. Open Govt Schemes to see which ones fit you, and confirm "
@@ -667,13 +721,13 @@ async def answer(
 
     # While the government buys paddy its rate is the answer. A model has
     # replied "I do not have that information" to this, so a reply without
-    # the rate is not used.
-    paddy_sale = (
-        facts.support is not None
-        and intent in ("price", "sell")
-        and crops == [Crop.paddy]
-        and language in _RULE_LANGUAGES
-    )
+    # the rate is not used. In Odia it has said so about other crops too.
+    must_say = None
+    if intent in ("price", "sell") and language in _RULE_LANGUAGES:
+        if facts.support and crops == [Crop.paddy]:
+            must_say = facts.support.rate
+        elif language == "or" and verdict_crop:
+            must_say = facts.markets[0].history[-1]
     try:
         reply = await generate_reply(
             question,
@@ -683,7 +737,7 @@ async def answer(
                 facts=json.dumps(prompt_facts, ensure_ascii=False),
             ),
         )
-        usable = not paddy_sale or _says(reply.text, facts.support.rate)
+        usable = must_say is None or _says(reply.text, must_say)
         if usable and is_grounded(reply.text, prompt_facts, language):
             return AgentReply(
                 _spoken_dates(reply.text, language), language, reply.provider, verdict_crop

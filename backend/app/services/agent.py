@@ -421,6 +421,48 @@ _MONTHS_HI = (
 )
 
 
+_MONTHS = {
+    "en": (
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ),
+    "hi": _MONTHS_HI,
+    "or": (
+        "ଜାନୁଆରୀ", "ଫେବୃଆରୀ", "ମାର୍ଚ୍ଚ", "ଅପ୍ରେଲ", "ମଇ", "ଜୁନ",
+        "ଜୁଲାଇ", "ଅଗଷ୍ଟ", "ସେପ୍ଟେମ୍ବର", "ଅକ୍ଟୋବର", "ନଭେମ୍ବର", "ଡିସେମ୍ବର",
+    ),
+    "bn": (
+        "জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন",
+        "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর",
+    ),
+    "te": (
+        "జనవరి", "ఫిబ్రవరి", "మార్చి", "ఏప్రిల్", "మే", "జూన్",
+        "జూలై", "ఆగస్టు", "సెప్టెంబర్", "అక్టోబర్", "నవంబర్", "డిసెంబర్",
+    ),
+    "mr": (
+        "जानेवारी", "फेब्रुवारी", "मार्च", "एप्रिल", "मे", "जून",
+        "जुलै", "ऑगस्ट", "सप्टेंबर", "ऑक्टोबर", "नोव्हेंबर", "डिसेंबर",
+    ),
+}
+
+_ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+
+
+def _spoken_dates(text: str, language: str) -> str:
+    """[text] with dates like 2026-12-28 written as "28 December", which the
+    phone can read out. Models copy the facts' dates as they are."""
+    months = _MONTHS.get(language, _MONTHS["en"])
+
+    def spoken(match: re.Match[str]) -> str:
+        try:
+            day = date(*map(int, match.groups()))
+        except ValueError:
+            return match.group(0)
+        return f"{day.day} {months[day.month - 1]}"
+
+    return _ISO_DATE.sub(spoken, text)
+
+
 def _market_sentence(market: CropMarket, language: str, *, advised_to_wait: bool = False) -> str:
     """The price and the mandi that leaves the most. After advice to wait, that
     mandi is for a farmer who cannot."""
@@ -643,7 +685,9 @@ async def answer(
         )
         usable = not paddy_sale or _says(reply.text, facts.support.rate)
         if usable and is_grounded(reply.text, prompt_facts, language):
-            return AgentReply(reply.text, language, reply.provider, verdict_crop)
+            return AgentReply(
+                _spoken_dates(reply.text, language), language, reply.provider, verdict_crop
+            )
         logger.warning("agent: dropped a %s answer that was not in the facts", reply.provider)
     except LLMUnavailableError:
         pass

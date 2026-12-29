@@ -235,11 +235,15 @@ async def _gather_facts(
 
     wants_market = intent in (None, "price", "sell")
     market_jobs = [
-        attempt(f"{crop.value} prices", load_market(db, crop))
+        attempt(f"{crop.value} prices", load_market(db, crop, district))
         for crop in (crops or list(Crop))
         if db is not None and wants_market
     ]
-    weather_job = attempt("weather", fetch_open_meteo(district.latitude, district.longitude))
+    weather_job = (
+        attempt("weather", fetch_open_meteo(district.latitude, district.longitude))
+        if district.located
+        else nothing()
+    )
     soil_job = (
         attempt(
             "soil", db.select("soil_profiles", {"district": f"eq.{district.id}", "limit": "1"})
@@ -261,8 +265,13 @@ async def _gather_facts(
         markets=[m for m in markets if m and is_current(m, date.today())],
         weather=weather,
         soil=soil[0] if soil else None,
-        schemes=schemes or [],
-        support=support_price(Crop.paddy, date.today())
+        # A state's own schemes are only for the people who live there.
+        schemes=[
+            s
+            for s in schemes or []
+            if s.get("state") in (None, "", "all", district.state.lower())
+        ],
+        support=support_price(Crop.paddy, date.today(), district.state)
         if wants_market and (not crops or Crop.paddy in crops)
         else None,
     )
@@ -287,6 +296,7 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
     result: dict[str, Any] = {
         "today": date.today().isoformat(),
         "district": facts.district.names["english"],
+        "state": facts.district.state,
     }
     if facts.support:
         result["government_paddy_rate"] = {

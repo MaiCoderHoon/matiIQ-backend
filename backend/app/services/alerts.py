@@ -4,6 +4,7 @@ from datetime import date
 
 from pydantic import BaseModel
 
+from app.districts import HOME_STATE
 from app.services.market import MOVE_PERCENT, PLACES_OR, CropMarket, is_current, sell_verdict, support_price
 
 # India Meteorological Department classes for rain in one day, in millimetres.
@@ -73,11 +74,11 @@ def weather_alerts(daily: dict) -> list[AlertOut]:
     return alerts
 
 
-def price_alert(market: CropMarket, today: date) -> AlertOut | None:
+def price_alert(market: CropMarket, today: date, state: str = HOME_STATE) -> AlertOut | None:
     """A crop whose price moved 2% or more in a week, or is far from its usual
     level. The advice comes from the 30-day rule, not from the week's move: a
     price that rose this week is not more likely to keep rising."""
-    if support_price(market.crop, today):
+    if support_price(market.crop, today, state):
         return None  # the government's rate matters then, not the mandi's moves
     verdict = sell_verdict(market.history, market.historyDays)
     if verdict is None or not is_current(market, today):

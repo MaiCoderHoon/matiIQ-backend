@@ -123,7 +123,7 @@ def _stored() -> InMemoryDb:
 def test_advice_uses_the_mandis_near_the_farmer() -> None:
     market = asyncio.run(load_market(_stored(), Crop.onion, find_district("Pune")))
     assert market.referenceMandi.names["english"] == "Pune"
-    assert market.referenceMandi.distanceKm == 0
+    assert market.referenceMandi.distanceKm == 20
     assert len(market.history) == 20 and market.history[-1] == 2000
     assert [q.mandi.names["english"] for q in market.quotes] == ["Satara", "Pune"]
 

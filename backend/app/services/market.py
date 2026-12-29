@@ -148,6 +148,8 @@ def _day(price_row: dict[str, Any]) -> date:
 # What it costs to carry a quintal one km, where we have not measured it. An
 # estimate, like the distances there.
 _TRANSPORT_PER_KM = 1.25
+# The usual way to a mandi in the farmer's own district, also an estimate.
+_OWN_DISTRICT_KM = 20
 _FRESH_DAYS = 10
 _HISTORY_DAYS = 120
 _MOST_QUOTES = 6
@@ -246,7 +248,7 @@ async def _load_nearby(db: Database, crop: Crop, place: District) -> CropMarket 
         mandis[name] = Mandi(
             id=name.lower().replace(", ", "-").replace(" ", "-"),
             names=_with_odia({"english": town}),
-            distanceKm=road_km(place, home) if home else 0,
+            distanceKm=max(road_km(place, home), _OWN_DISTRICT_KM) if home else 0,
             transportCostPerKm=_TRANSPORT_PER_KM,
         )
     # The nearest mandi that reports often, as its history has fewest gaps.

@@ -78,6 +78,12 @@ class SupabaseClient:
             "DELETE", table, params=params, prefer="return=representation"
         )
 
+    async def prune(self, table: str, params: dict[str, str]) -> None:
+        """Delete the rows matching [params], without reading them back."""
+        if not params:
+            raise ValueError("prune needs a filter")
+        await self._request("DELETE", table, params=params, prefer="return=minimal")
+
     async def upsert(
         self,
         table: str,

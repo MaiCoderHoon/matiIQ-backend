@@ -59,5 +59,7 @@ def test_sample_rows_go_and_others_stay():
     done = asyncio.run(use_real_data(db, apply=True, today=TODAY))
     assert done == report
     assert done["sample prices"] == before - 1
+    km = {m["name"]: m["distance_km"] for m in db.tables["mandis"]}
+    assert (km["Bargarh"], km["Jharsuguda"], km["Padampur"]) == (10, 98, 64)
     assert [p["id"] for p in db.tables["pools"]] == ["a-farmers-pool"]
     assert overwritten["id"] in {r.get("id") for r in db.tables["crop_prices"]}

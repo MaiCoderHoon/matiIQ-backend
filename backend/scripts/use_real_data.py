@@ -7,7 +7,8 @@ Needs SUPABASE_URL and SUPABASE_KEY. Safe to run twice.
 
 A price is removed only while it is still the sample number, so a row the
 daily import has since written over stays. Pools farmers started stay.
-Mandi distances, schemes and soil values are not touched.
+Mandi distances are set to road distances. Schemes and soil values are not
+touched.
 """
 
 import asyncio
@@ -20,6 +21,9 @@ from config import settings
 
 # Enough for the 30-day average and the chart.
 HISTORY_DAYS = 120
+# Driving km from Bargarh town centre on Google Maps, 29 Dec 2026: to Bargarh's
+# RMC market yard, and to the town centre for the rest.
+ROAD_KM = {"Attabira": 19, "Bargarh": 10, "Sambalpur": 51, "Jharsuguda": 98}
 
 
 def recent_prices(today: date) -> list[dict]:
@@ -45,6 +49,15 @@ async def use_real_data(db: Database, *, apply: bool, today: date) -> dict[str, 
         found = await (db.delete if apply else db.select)("pools", {"id": f"eq.{pool['id']}"})
         counts["sample pools"] += len(found)
 
+    counts["distances"] = 0
+    for name, km in ROAD_KM.items():
+        for mandi in await db.select("mandis", {"name": f"eq.{name}"}):
+            if mandi.get("distance_km") == km:
+                continue
+            counts["distances"] += 1
+            if apply:
+                await db.upsert("mandis", {**mandi, "distance_km": km}, on_conflict="id")
+
     history = recent_prices(today)
     counts["real prices"] = len(history)
     if apply and history:
@@ -65,6 +78,7 @@ async def main() -> int:
     print("Done:" if apply else "Would do (nothing changed, add --apply):")
     print(f"  remove {counts['sample prices']} sample prices")
     print(f"  remove {counts['sample pools']} sample pools")
+    print(f"  correct {counts['distances']} mandi distances")
     print(f"  load up to {counts['real prices']} real prices from data/")
     return 0
 

@@ -4,7 +4,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.db import data_source
 from app.errors import add_error_handlers
 from app.rate_limit import RateLimiter, RateLimitMiddleware
-from app.routers import alerts, chat, diagnose, mandis, pools, schemes, soil, weather, whatsapp
+from app.routers import (
+    alerts,
+    chat,
+    diagnose,
+    mandis,
+    pools,
+    schemes,
+    soil,
+    telegram,
+    weather,
+    whatsapp,
+)
 from config import settings
 
 router = APIRouter()
@@ -29,10 +40,16 @@ def status() -> dict[str, str | bool]:
 rate_limiter = RateLimiter(max_requests=settings.rate_limit_per_minute)
 ai_rate_limiter = RateLimiter(max_requests=settings.ai_rate_limit_per_minute)
 AI_PATHS = frozenset({"/diagnose", "/chat/voice", "/chat/text", "/chat/speak"})
+# These refuse any call without the right secret or signature.
+WEBHOOK_PATHS = frozenset({"/telegram/webhook"})
 
 app = FastAPI(title="BhoomiIQ Backend")
 app.add_middleware(
-    RateLimitMiddleware, limiter=rate_limiter, ai_limiter=ai_rate_limiter, ai_paths=AI_PATHS
+    RateLimitMiddleware,
+    limiter=rate_limiter,
+    ai_limiter=ai_rate_limiter,
+    ai_paths=AI_PATHS,
+    webhook_paths=WEBHOOK_PATHS,
 )
 # Added last, so it runs first and a "429" can still be read by a web page.
 app.add_middleware(
@@ -45,5 +62,7 @@ app.add_middleware(
 app.add_exception_handler(pools.PoolJoinError, pools.pool_join_error_handler)
 add_error_handlers(app)
 app.include_router(router)
-for feature in (mandis, pools, diagnose, soil, chat, weather, schemes, alerts, whatsapp):
+for feature in (
+    mandis, pools, diagnose, soil, chat, weather, schemes, alerts, whatsapp, telegram,
+):
     app.include_router(feature.router)

@@ -97,6 +97,19 @@ def support_price(
     return support if support and support.starts <= today <= support.ends else None
 
 
+# The central MSP for common grade paddy, October to September. PIB release
+# 2260617, 13 May 2026. Update every season: after the last day it is not given.
+_PADDY_MSP = SupportPrice(rate=2441, msp=2441, starts=date(2026, 10, 1), ends=date(2027, 9, 30))
+
+
+def national_msp(crop: "Crop", today: date, state: str) -> int | None:
+    """The MSP of [crop] for states whose own rate is not known. It does not say
+    that the state is buying now. Not for Odisha, which pays more than the MSP."""
+    if crop is not Crop.paddy or state in ("", HOME_STATE):
+        return None
+    return _PADDY_MSP.msp if _PADDY_MSP.starts <= today <= _PADDY_MSP.ends else None
+
+
 class CropMarket(BaseModel):
     crop: Crop
     referenceMandi: Mandi

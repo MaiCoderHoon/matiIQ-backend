@@ -13,6 +13,7 @@ from app.routers import (
     schemes,
     soil,
     telegram,
+    voice,
     weather,
     whatsapp,
 )
@@ -41,7 +42,9 @@ rate_limiter = RateLimiter(max_requests=settings.rate_limit_per_minute)
 ai_rate_limiter = RateLimiter(max_requests=settings.ai_rate_limit_per_minute)
 AI_PATHS = frozenset({"/diagnose", "/chat/voice", "/chat/text", "/chat/speak"})
 # These refuse any call without the right secret or signature.
-WEBHOOK_PATHS = frozenset({"/telegram/webhook"})
+WEBHOOK_PATHS = frozenset(
+    {"/telegram/webhook", "/voice/incoming", "/voice/language", "/voice/answer"}
+)
 
 app = FastAPI(title="BhoomiIQ Backend")
 app.add_middleware(
@@ -64,5 +67,6 @@ add_error_handlers(app)
 app.include_router(router)
 for feature in (
     mandis, pools, diagnose, soil, chat, weather, schemes, alerts, whatsapp, telegram,
+    voice,
 ):
     app.include_router(feature.router)

@@ -95,7 +95,7 @@ def test_the_route_reads_soil_and_forecast(monkeypatch, demo_db) -> None:
     assert set(body["matches"][0]) == {"crop", "score", "reason", "forecastFit"}
     rabi = client.get("/soil/advice?district=bargarh&season=rabi").json()
     assert rabi["matches"][0]["crop"] == "wheat"
-    missing = client.get("/soil/advice?district=mumbai")
+    missing = client.get("/soil/advice?district=atlantis")
     assert (missing.status_code, missing.json()["error"]) == (404, "notFound")
 
 

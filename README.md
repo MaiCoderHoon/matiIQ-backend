@@ -47,8 +47,9 @@ own address instead.
 | `GET /pools` | Every village pool with its members | database |
 | `POST /pools/{id}/join` | Join a pool: `{"quantityKg": 200}` | database |
 | `POST /pools` | Start a pool: `{"crop": "paddy", "quantityKg": 200}` | database |
-| `GET /soil/profile?district=` | Soil of `bargarh`, `sambalpur` or `koraput` | database |
-| `GET /soil/advice?district=&season=` | Crops that suit the soil, the season and the forecast | database |
+| `GET /soil/profile?district=&state=` | pH, organic carbon and texture of any district | database |
+| `GET /soil/advice?district=&state=&season=` | Crops that suit the soil, the season and the forecast | database |
+| `GET /calendar?district=&state=` | Months to sow, care for and harvest paddy, wheat and maize | `app/crop_calendar.json` |
 | `GET /schemes?state=` | Government schemes and who can get them | `app/scheme_catalogue.json` |
 | `GET /weather?district=` | Weather now and for 7 days (or `?lat=&lon=`) | |
 | `GET /weather/alerts?district=` | Rain and heat warnings only | |
@@ -57,7 +58,7 @@ own address instead.
 | `POST /chat/voice` | Transcribe a spoken question, then answer it | `GROQ_API_KEY` |
 | `GET /whatsapp/webhook` | Meta's check when the webhook is registered | `WHATSAPP_VERIFY_TOKEN` |
 | `POST /whatsapp/webhook` | Answer a WhatsApp text message like `/chat/text`; other message types are ignored for now | `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` |
-| `POST /diagnose` | Check a photo of a rice leaf | `GEMINI_API_KEY` or `GROQ_API_KEY` |
+| `POST /diagnose?district=&state=` | Check a photo of a rice leaf, and name the district's KVK | `GEMINI_API_KEY` or `GROQ_API_KEY` |
 
 The app sends a random id per phone as `X-User-Id`. It marks which pool member
 is "you". It is not a login: there is no sign in yet.
@@ -84,7 +85,7 @@ A farmer may act on what this says, so:
   sentences, which is also what happens when no AI can be reached.
 - **Crop Doctor** lets the AI pick from a short list of results and nothing else.
   Below 60% confidence the answer is "not clear". The spray and the KVK number
-  come from this code, never from the AI.
+  never come from the AI.
 - **Crop suggestions** use no AI at all. The soil score uses the app's own rules,
   and a crop goes last when the week is too hot or cold for it (limits from FAO
   EcoCrop). Heavy rain on the way says to wait before sowing.
@@ -117,12 +118,24 @@ distance and transport cost, because those decide where a farmer keeps the most.
 
 ## Soil data
 
-`supabase/soilgrids.sql` holds values taken once from
-[ISRIC SoilGrids](https://soilgrids.org) (CC BY 4.0). The server never calls
-SoilGrids. After adding a district in `backend/app/districts.py` and a row for it
-in `soil_profiles`, run `python -m scripts.extract_soilgrids` again. SoilGrids
-does not measure the nitrogen, phosphorus and potassium a plant can use, so those
-stay sample values.
+Soil comes from [ISRIC SoilGrids](https://soilgrids.org) (CC BY 4.0). A district
+with a row in `soil_profiles` is read from the database; any other district is
+asked of SoilGrids the first time and kept while the server runs. SoilGrids
+allows about five requests a minute, so a new district can be unavailable for a
+short while. It does not measure the nitrogen, phosphorus and potassium a plant
+can use, so those are not reported or scored.
+
+## District data
+
+- `app/crop_calendar.json` holds the main season's sowing and harvest months
+  from the government's
+  [PMFBY crop calendar](https://pmfby.gov.in/pdf/New_Crop_Calendar_20.09.18.pdf)
+  of 2018. It covers Bihar, Chhattisgarh, Gujarat, Himachal Pradesh, Jharkhand,
+  Madhya Pradesh, Odisha, Rajasthan, Uttar Pradesh and Uttarakhand. Other states
+  get an empty calendar.
+- `app/kvk.json` holds each district's Krishi Vigyan Kendra and its phone number
+  from the
+  [ICAR telephone directory 2026](https://icar.org.in/sites/default/files/Circulars/ICAR-Telephone-Directory-2026_0.pdf).
 
 ## Deploy
 

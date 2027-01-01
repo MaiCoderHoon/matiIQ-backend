@@ -286,13 +286,13 @@ def test_what_to_grow_names_crops_for_the_season(client, monkeypatch) -> None:
 
     monkeypatch.setattr(crops, "season_on", lambda day: crops.Season.rabi)
     body = _ask(client, "What should I grow?", district="bargarh")
-    assert "this rabi (winter) season: wheat, mustard, chickpea." in body["reply"]
+    assert "this rabi (winter) season: wheat, chickpea, mustard." in body["reply"]
     hindi = _ask(client, "मेरी मिट्टी में क्या उगाऊं?", district="koraput")
     assert "रबी के मौसम में इसके लिए सही फसलें: सरसों।" in hindi["reply"]
 
     seen = _model(monkeypatch, groq="Wheat suits your soil.")
     _ask(client, "What should I grow?", district="bargarh")
-    assert '"best_first": ["wheat", "mustard", "chickpea"]' in seen[0][0]["content"]
+    assert '"best_first": ["wheat", "chickpea", "mustard"]' in seen[0][0]["content"]
 
 
 def test_heavy_rain_says_to_wait_before_sowing(client, monkeypatch) -> None:

@@ -58,6 +58,7 @@ own address instead.
 | `GET /whatsapp/webhook` | Meta's check when the webhook is registered | `WHATSAPP_VERIFY_TOKEN` |
 | `POST /whatsapp/webhook` | Answer a WhatsApp text message like `/chat/text`; other message types are ignored for now | `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` |
 | `POST /telegram/webhook` | Answer a Telegram text message or voice note | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`; `GROQ_API_KEY` for voice notes |
+| `POST /voice/incoming` | Answer a phone call through Twilio, in English or Hindi. It leads on to `/voice/language` and `/voice/answer` | `TWILIO_AUTH_TOKEN` |
 | `POST /diagnose` | Check a photo of a rice leaf | `GEMINI_API_KEY` or `GROQ_API_KEY` |
 
 The app sends a random id per phone as `X-User-Id`. It marks which pool member
@@ -69,9 +70,9 @@ right HTTP status. A refused join uses the app's own reasons as the code:
 
 Each IP address may make 60 requests a minute, and 6 a minute to each route that
 uses AI (`/diagnose`, `/chat/voice` and `/chat/text`). Both can be changed with
-`RATE_LIMIT_PER_MINUTE` and `AI_RATE_LIMIT_PER_MINUTE`. Telegram calls for many
-people from a few addresses, so its calls do not count once their secret is
-checked. Each Telegram chat may ask 6 questions a minute instead.
+`RATE_LIMIT_PER_MINUTE` and `AI_RATE_LIMIT_PER_MINUTE`. Telegram and Twilio
+call for many people from a few addresses, so their calls do not count once the
+secret or signature is checked. Each Telegram chat may ask 6 questions a minute instead.
 
 Chat takes the app's six languages: `en`, `hi`, `or`, `bn`, `te` and `mr`. The
 answer's `language` says what it is written in, because without AI the last four
@@ -142,6 +143,20 @@ stay sample values.
 `telegram_chats` table (migration `0006`), or only until the next restart without
 it. A voice note gets its words and the answer as text, and the answer read aloud
 when `GEMINI_API_KEY` is set.
+
+## Phone line
+
+Works with a free [Twilio](https://www.twilio.com) trial account.
+
+1. Set `TWILIO_AUTH_TOKEN` on the server, from the first page of the Twilio console.
+2. In the settings of your Twilio number, under "A call comes in", choose Webhook
+   and `POST`, with `https://your-server/voice/incoming`.
+3. On a trial only numbers you have verified in Twilio can call.
+
+A trial call ends after ten steps or ten minutes, so the line says goodbye after
+eight questions. Twilio waits five seconds for an answer: after four, the caller
+gets the fixed sentences instead of the AI's. Odia is left out because Twilio has
+no Odia voice.
 
 ## Deploy
 

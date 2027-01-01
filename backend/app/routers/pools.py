@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.db import Database, get_db
 from app.errors import DatabaseError, error_response
@@ -18,7 +18,10 @@ DEFAULT_USER_ID = "00000000-0000-0000-0000-000000000001"
 _INVALID_TEXT = "22P02"
 _UNIQUE_VIOLATION = "23505"
 _POOL_FULL = "PFULL"
-DEFAULT_VILLAGE_NAMES = {"english": "Bheden", "hindi": "भेडेन"}
+# For a farmer who has not given a village.
+DEFAULT_VILLAGE_NAMES = {"english": "Unnamed village", "hindi": "बिना नाम का गाँव"}
+# Kept with the names of a village that the farmer typed and nobody checked.
+_TYPED = "typed"
 
 
 class PoolJoinFailure(str, Enum):
@@ -65,6 +68,8 @@ class PoolOut(BaseModel):
     id: str
     crop: Crop
     villageNames: dict[str, str]
+    # True when the farmer typed the village and it is not from the directory.
+    villageUnverified: bool = False
     targetKg: int
     offerPaisePerKg: int | None = None
     mandiPaisePerKg: int | None = None
@@ -79,6 +84,9 @@ class JoinPoolRequest(BaseModel):
 
 
 class CreatePoolRequest(BaseModel):
+    villageName: str | None = Field(default=None, max_length=80)
+    # The village's number in the Local Government Directory, when picked there.
+    villageCode: int | None = None
     # Only the crops the app knows: one pool of another crop would stop its whole
     # pool list from loading.
     crop: Literal[Crop.paddy, Crop.wheat, Crop.maize]
@@ -100,6 +108,22 @@ def _resolve_user_id(body_user_id: str | None, header_user_id: str | None) -> st
 async def _ensure_user(db: Database, user_id: str) -> None:
     """Pool members must be rows in users, and a guest has none until now."""
     await db.upsert("users", {"id": user_id}, on_conflict="id", ignore_existing=True)
+
+
+async def _village_names(db: Database, body: CreatePoolRequest) -> dict[str, str]:
+    """The name from the directory for a known code, else what the farmer typed."""
+    if body.villageCode is not None:
+        try:
+            rows = await db.select(
+                "villages",
+                {"select": "name", "code": f"eq.{body.villageCode}", "limit": "1"},
+            )
+        except DatabaseError:  # the villages are not loaded yet
+            rows = []
+        if rows:
+            return {"english": rows[0]["name"]}
+    typed = " ".join((body.villageName or "").split())
+    return {"english": typed, _TYPED: "yes"} if typed else dict(DEFAULT_VILLAGE_NAMES)
 
 
 async def _add_member(
@@ -144,7 +168,8 @@ def _to_pool_out(
     return PoolOut(
         id=str(pool_row["id"]),
         crop=Crop(pool_row["crop"]),
-        villageNames=village_names,
+        villageNames={k: v for k, v in village_names.items() if k != _TYPED},
+        villageUnverified=_TYPED in village_names,
         targetKg=int(pool_row.get("target_kg") or NEW_POOL_TARGET_KG),
         offerPaisePerKg=pool_row.get("offer_paise_per_kg"),
         mandiPaisePerKg=pool_row.get("mandi_paise_per_kg"),
@@ -238,7 +263,7 @@ async def create_pool(
             {
                 "crop": body.crop.value,
                 "target_kg": NEW_POOL_TARGET_KG,
-                "village_names": DEFAULT_VILLAGE_NAMES,
+                "village_names": await _village_names(db, body),
             },
         )
     )[0]

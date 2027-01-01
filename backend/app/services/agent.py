@@ -34,6 +34,7 @@ from app.services.market import (
     load_market,
     rank_by_net_price,
     sell_verdict,
+    national_msp,
     support_price,
 )
 from app.services.soil import soil_for
@@ -141,6 +142,9 @@ Use ONLY the facts below. Rules:
 - "government_paddy_rate" is what the government pays registered farmers in
   Odisha for common paddy. When it is there, tell the farmer not to sell paddy
   for less, and to ask their PACS about registration and their selling date.
+- "central_paddy_msp" is the central government's MSP for common paddy. Call it
+  the MSP. Never say that the state is buying now or that it pays a bonus: tell
+  the farmer to ask the nearest procurement centre about both.
 - If "price_date" is before "today", say which day the price is from. Never call
   it today's price.
 - When asked what to grow, name only crops from "suggested_crops", and tell the
@@ -176,6 +180,8 @@ class Facts:
     schemes: list[dict[str, Any]] = field(default_factory=list)
     # The government's paddy rate, when the question is about it.
     support: SupportPrice | None = None
+    # The central MSP for paddy, in states whose own rate is not known.
+    msp: int | None = None
 
     @property
     def crops(self) -> CropAdvice | None:
@@ -269,6 +275,9 @@ async def _gather_facts(
         support=support_price(Crop.paddy, date.today(), district.state)
         if wants_market and (not crops or Crop.paddy in crops)
         else None,
+        msp=national_msp(Crop.paddy, date.today(), district.state)
+        if wants_market and Crop.paddy in crops
+        else None,
     )
 
 
@@ -298,6 +307,12 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
             "rupees_per_quintal": facts.support.rate,
             "of_which_msp": facts.support.msp,
             "buying_until": facts.support.ends.isoformat(),
+        }
+    if facts.msp:
+        result["central_paddy_msp"] = {
+            "rupees_per_quintal": facts.msp,
+            "state_bonus": "not known",
+            "state_buying_now": "not known",
         }
     if facts.markets:
         result["markets"] = []
@@ -534,6 +549,18 @@ def _support_sentence(support: SupportPrice, language: str) -> str:
     )
 
 
+def _msp_sentence(msp: int, language: str) -> str:
+    rate = _rupees(msp)
+    return {
+        "en": f"The central government's support price (MSP) for common paddy is {rate} per quintal this season. "
+        "Your state may add a bonus. Ask the nearest procurement centre about that and whether it is buying now.",
+        "hi": f"इस सीज़न साधारण धान का केंद्र सरकार का समर्थन मूल्य (MSP) {rate} प्रति क्विंटल है। "
+        "आपका राज्य इस पर बोनस दे सकता है। बोनस और अभी खरीद चल रही है या नहीं, यह नज़दीकी खरीद केंद्र में पूछें।",
+        "or": f"ଏହି ଋତୁରେ ସାଧାରଣ ଧାନର କେନ୍ଦ୍ର ସରକାରଙ୍କ ସହାୟକ ମୂଲ୍ୟ (MSP) କ୍ୱିଣ୍ଟାଲ ପ୍ରତି {rate}। "
+        "ଆପଣଙ୍କ ରାଜ୍ୟ ଏହା ଉପରେ ବୋନସ୍ ଦେଇପାରେ। ବୋନସ୍ ଏବଂ ଏବେ କିଣାଯାଉଛି କି ନାହିଁ, ନିକଟସ୍ଥ କ୍ରୟ କେନ୍ଦ୍ରରେ ପଚାରନ୍ତୁ।",
+    }[language]
+
+
 _VERDICTS = {
     "low": {
         "en": "The price at {mandi} is well below its usual level there, and such dips often recover "
@@ -628,7 +655,8 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
         return _FIXED["named_disease" if named else "disease"][language]
     if intent in ("price", "sell"):
         if not facts.markets and not facts.support:
-            return _FIXED["no_prices"][language]
+            missing = _FIXED["no_prices"][language]
+            return f"{_msp_sentence(facts.msp, language)} {missing}" if facts.msp else missing
         sentences = [_support_sentence(facts.support, language)] if facts.support else []
         for market in facts.markets:
             verdict = _verdict(market, facts)
@@ -638,6 +666,8 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
                 sentences.append(_VERDICTS[verdict.reason][language].format(mandi=mandi))
             wait = advise and verdict.action == "hold"
             sentences.append(_market_sentence(market, language, advised_to_wait=wait))
+        if facts.msp:
+            sentences.append(_msp_sentence(facts.msp, language))
         rain = _rain_mm(facts.weather)
         if intent == "sell" and rain is not None and rain >= _RAIN_MATTERS_MM:
             sentences.append(_weather_sentence(facts, language))
@@ -751,9 +781,11 @@ async def answer(
             )
         usable = must_say is None or _says(reply.text, must_say)
         if usable and is_grounded(reply.text, prompt_facts, language):
-            return AgentReply(
-                _spoken_dates(reply.text, language), language, reply.provider, verdict_crop
-            )
+            text = _spoken_dates(reply.text, language)
+            wants_msp = facts.msp and intent in ("price", "sell") and language in _RULE_LANGUAGES
+            if wants_msp and not _says(text, facts.msp):
+                text = f"{text} {_msp_sentence(facts.msp, language)}"
+            return AgentReply(text, language, reply.provider, verdict_crop)
         logger.warning("agent: dropped a %s answer that was not in the facts", reply.provider)
     except LLMUnavailableError:
         pass

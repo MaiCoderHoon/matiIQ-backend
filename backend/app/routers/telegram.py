@@ -78,16 +78,6 @@ _TOO_MANY = {
     "hi": "बहुत सारे सवाल आ गए। कृपया एक मिनट बाद फिर पूछें।",
     "or": "ବହୁତ ପ୍ରଶ୍ନ ଆସିଲା। ଦୟାକରି ଏକ ମିନିଟ୍ ପରେ ପୁଣି ପଚାରନ୍ତୁ।",
 }
-_ASK_STATE = {
-    "en": "More than one state has this place: {states}. Ask again and add the state name.",
-    "hi": "यह जगह एक से ज़्यादा राज्यों में है: {states}। राज्य का नाम जोड़कर फिर पूछिए।",
-    "or": "ଏହି ସ୍ଥାନ ଏକାଧିକ ରାଜ୍ୟରେ ଅଛି: {states}। ରାଜ୍ୟର ନାମ ଯୋଡ଼ି ପୁଣି ପଚାରନ୍ତୁ।",
-}
-_ASK_PLACE = {
-    "en": "Tell me your district or town in the question, for example: paddy price in Cuttack.",
-    "hi": "सवाल में अपना जिला या शहर बताइए, जैसे: कटक में धान का भाव।",
-    "or": "ପ୍ରଶ୍ନରେ ଆପଣଙ୍କ ଜିଲ୍ଲା କିମ୍ବା ସହର କୁହନ୍ତୁ, ଯେପରି: କଟକରେ ଧାନ ଦର।",
-}
 _FAILED = {
     "en": "Sorry, I could not answer just now. Please try again.",
     "hi": "माफ कीजिए, अभी जवाब नहीं दे पाया। कृपया फिर से पूछें।",
@@ -180,16 +170,12 @@ async def _question(
     if question.strip().lower().rstrip("!.?") in _GREETINGS:
         await telegram.send_text(chat_id, _SMALL_TALK[language])
         return
-    found = await places.locate(question)
-    if found.states:
-        await telegram.send_text(
-            chat_id, _ASK_STATE[language].format(states=", ".join(found.states))
-        )
-        return
+    # An older place may be reused below, so a missed one would give a wrong answer.
+    found = await places.locate(question, always_ask_model=True)
     # A place that was named but not found must not be answered with an older one.
     place = found.district if found.named else _places.get(chat_id)
     if place is None:
-        await telegram.send_text(chat_id, _ASK_PLACE[language])
+        await telegram.send_text(chat_id, places.ask(found, language))
         return
     if len(_places) >= _MAX_PLACES and chat_id not in _places:
         _places.pop(next(iter(_places)))

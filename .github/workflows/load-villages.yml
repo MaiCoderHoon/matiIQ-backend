@@ -1,0 +1,36 @@
+name: load villages
+
+# Run by hand, once, after migration 0007: every village in India from the
+# Local Government Directory. Uses the same secrets as the daily import.
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: "One state only, such as Odisha. Empty loads all of India."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python -m scripts.load_villages "$STATE"
+        env:
+          STATE: ${{ inputs.state }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          DATA_GOV_API_KEY: ${{ secrets.DATA_GOV_API_KEY }}

@@ -61,6 +61,7 @@ _STATE_ALIASES = {
     "andaman and nicobar": "Andaman and Nicobar Islands",
     "dadra and nagar haveli": "Dadra and Nagar Haveli and Daman and Diu",
     "daman and diu": "Dadra and Nagar Haveli and Daman and Diu",
+    "the dadra and nagar haveli and daman and diu": "Dadra and Nagar Haveli and Daman and Diu",
 }
 _DISTRICT_ALIASES = {
     "allahabad": "Prayagraj", "faizabad": "Ayodhya", "kheri lakhimpur": "Lakhimpur Kheri",
@@ -116,8 +117,9 @@ def find_state(name: str | None) -> str | None:
 
 
 @lru_cache(maxsize=4096)
-def match_district(name: str, state: str) -> District | None:
-    """The district of [state] called [name], allowing for spelling."""
+def match_district(name: str, state: str, guess: bool = True) -> District | None:
+    """The district of [state] called [name], allowing for spelling unless
+    [guess] is off."""
     places = _by_state().get(state, {})
     # "Kozhikode(Calicut)" and "Kaimur/Bhabhua" give a second name after the first.
     wanted = _plain(re.split(r"[(/]", name.strip())[0])
@@ -126,6 +128,8 @@ def match_district(name: str, state: str) -> District | None:
     alias = _plain(_DISTRICT_ALIASES.get(wanted, ""))
     if alias in places:
         return places[alias]
+    if not guess:
+        return None
     close = get_close_matches(wanted, places, n=1, cutoff=0.8)
     return places[close[0]] if close else None
 

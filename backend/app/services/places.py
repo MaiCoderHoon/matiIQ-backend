@@ -28,6 +28,8 @@ _BIG_TOWN = 100_000
 _AFTER_PLACE_WORD = re.compile(r"\b(?:in|at|near)\s+([A-Za-z][A-Za-z .'-]{1,60})", re.IGNORECASE)
 # The endings for "in" in Hindi, Marathi, Odia, Telugu and Bengali.
 _SAYS_IN = re.compile(r"(?:\sमें|मध्ये|ରେ|లో|তে|য়|ে)(?=[\s?.,!।]|$)")
+# The Indian scripts without an ending above, and Urdu: always worth asking about.
+_OTHER_SCRIPTS = re.compile(r"[\u0600-\u06ff\u0a00-\u0aff\u0b80-\u0bff\u0c80-\u0d7f]")
 # Words that follow "in" without being part of a place name.
 _NOT_A_PLACE = {
     "a", "an", "the", "my", "our", "this", "next", "last", "today", "tomorrow", "now", "week",
@@ -202,7 +204,9 @@ async def locate(text: str, *, always_ask_model: bool = False) -> Found:
                 return found
         except Exception as exc:
             logger.warning("place not looked up: %s", describe_error(exc))
-    if not (name or always_ask_model or _SAYS_IN.search(text)):
+    if not (
+        name or always_ask_model or _SAYS_IN.search(text) or _OTHER_SCRIPTS.search(text)
+    ):
         return Found()
     picked = await _picked_out(text)
     if picked is None:

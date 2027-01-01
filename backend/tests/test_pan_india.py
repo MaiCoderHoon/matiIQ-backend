@@ -125,7 +125,7 @@ def test_advice_uses_the_mandis_near_the_farmer() -> None:
     assert market.referenceMandi.names["english"] == "Pune"
     assert market.referenceMandi.distanceKm == 20
     assert len(market.history) == 20 and market.history[-1] == 2000
-    assert [q.mandi.names["english"] for q in market.quotes] == ["Satara", "Pune"]
+    assert [q.mandi.names["english"] for q in market.quotes] == ["Pune"]
 
 
 def test_bargarh_does_not_see_other_states() -> None:
@@ -188,3 +188,41 @@ def test_weather_and_alerts_use_the_state(monkeypatch) -> None:
     home = district_by_id("aurangabad, bihar")
     assert set(asked) == {(home.latitude, home.longitude)}
     assert client.get("/weather", params={"district": "Atlantis"}).status_code == 404
+
+
+def _market(lines, crop, *place):
+    records = [
+        _line(*line, day=TODAY - timedelta(days=n), commodity=crop.value.title())
+        for line in lines
+        for n in range(5)
+    ]
+    db = InMemoryDb({"crop_prices": to_price_rows(records)})
+    return asyncio.run(load_market(db, crop, find_district(*place)))
+
+
+@pytest.mark.parametrize(
+    "state, district, other, main",
+    [
+        ("Uttar Pradesh", "Bareilly", "Anwala APMC", "Bareilly APMC"),
+        ("Maharashtra", "Nashik", "Abhona", "APMC Nasik"),
+    ],
+)
+def test_the_districts_main_mandi_is_shown_first(state, district, other, main) -> None:
+    lines = [(state, district, other, 3550), (state, district, main, 2365)]
+    market = _market(lines, Crop.paddy, district, state)
+    assert market.history[-1] == 2365
+
+
+def test_mandis_too_far_for_a_small_farmer_are_left_out() -> None:
+    near, far = ("Maharashtra", "Nashik", "Nashik", 550), ("Maharashtra", "Mumbai", "Mumbai", 900)
+    market = _market([near, far], Crop.tomato, "Nashik", "Maharashtra")
+    assert [q.price for q in market.quotes] == [550]
+    # With nothing nearer, the far one is still better than no price.
+    market = _market([far], Crop.tomato, "Nashik", "Maharashtra")
+    assert [q.price for q in market.quotes] == [900]
+
+
+def test_a_mandi_in_the_next_district_can_be_the_best() -> None:
+    lines = [("Bihar", "Patna", "Patna", 2000), ("Bihar", "Nalanda", "Nalanda", 2600)]
+    market = _market(lines, Crop.onion, "Patna", "Bihar")
+    assert [q.mandi.names["english"] for q in market.quotes] == ["Nalanda", "Patna"]

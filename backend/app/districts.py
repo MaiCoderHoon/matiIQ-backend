@@ -176,3 +176,20 @@ def district_by_id(key: str) -> District | None:
 @lru_cache(maxsize=1)
 def _by_id() -> dict[str, District]:
     return {d.id: d for d in all_districts()}
+
+
+def place_in_text(text: str) -> District | None:
+    """The district a question names, such as "paddy price in Bareilly". The
+    longest name wins, so "Sambalpur" beats a shorter name inside it. None when
+    the text names no known place."""
+    padded = f" {_plain(text)} "
+    if not padded.strip():
+        return None
+    best: District | None = None
+    best_len = 0
+    names = [(d, _plain(d.names["english"])) for d in all_districts()]
+    names += [(find_district(alias), _plain(alias)) for alias in _DISTRICT_ALIASES]
+    for district, name in names:
+        if name and len(name) > best_len and f" {name} " in padded and district.state:
+            best, best_len = district, len(name)
+    return best

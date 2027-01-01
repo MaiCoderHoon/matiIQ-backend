@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
 from app.db import Database, get_optional_db
-from app.districts import find_district
+from app.districts import find_district, place_in_text
 from app.rate_limit import RateLimiter
 from app.routers.whatsapp import MAX_QUESTION_CHARS, SeenMessages
 from app.services import agent, telegram
@@ -62,6 +62,11 @@ _TOO_MANY = {
     "en": "That is a lot of questions. Please ask again in a minute.",
     "hi": "बहुत सारे सवाल आ गए। कृपया एक मिनट बाद फिर पूछें।",
     "or": "ବହୁତ ପ୍ରଶ୍ନ ଆସିଲା। ଦୟାକରି ଏକ ମିନିଟ୍ ପରେ ପୁଣି ପଚାରନ୍ତୁ।",
+}
+_ASK_PLACE = {
+    "en": "Tell me your district or town in the question, for example: paddy price in Cuttack.",
+    "hi": "सवाल में अपना जिला या शहर बताइए, जैसे: कटक में धान का भाव।",
+    "or": "ପ୍ରଶ୍ନରେ ଆପଣଙ୍କ ଜିଲ୍ଲା କିମ୍ବା ସହର କୁହନ୍ତୁ, ଯେପରି: କଟକରେ ଧାନ ଦର।",
 }
 _FAILED = {
     "en": "Sorry, I could not answer just now. Please try again.",
@@ -151,10 +156,13 @@ async def _question(
             return
         language = chosen or agent.detect_language(text)
     question = text[:MAX_QUESTION_CHARS]
+    # The bot has no location, so the place must come from the question itself.
+    place = place_in_text(question)
+    if place is None:
+        await telegram.send_text(chat_id, _ASK_PLACE[language])
+        return
     try:
-        reply = (
-            await agent.answer(question, language=language, district=find_district(None), db=db)
-        ).text
+        reply = (await agent.answer(question, language=language, district=place, db=db)).text
     except Exception as exc:
         logger.warning("telegram message not answered: %s", describe_error(exc))
         await telegram.send_text(chat_id, _FAILED[language])

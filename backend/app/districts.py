@@ -182,11 +182,16 @@ def place_in_text(text: str) -> District | None:
     """The district a question names, such as "paddy price in Bareilly". The
     longest name wins, so "Sambalpur" beats a shorter name inside it. None when
     the text names no known place."""
-    padded = f" {_plain(text)} "
-    if not padded.strip():
+    if not text.strip():
         return None
+    padded = f" {_plain(text)} "
     best: District | None = None
     best_len = 0
+    # Hindi names have no Latin letters, so they are matched as written.
+    for district in all_districts():
+        hindi = district.names.get("hindi", "")
+        if hindi and hindi in text and district.state and len(hindi) > best_len:
+            best, best_len = district, len(hindi)
     names = [(d, _plain(d.names["english"])) for d in all_districts()]
     names += [(find_district(alias), _plain(alias)) for alias in _DISTRICT_ALIASES]
     for district, name in names:

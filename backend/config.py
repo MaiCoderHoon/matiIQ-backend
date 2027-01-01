@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str | None = None
     whatsapp_graph_version: str = "v23.0"
 
+    # Telegram bot, at /telegram/webhook.
+    telegram_bot_token: str | None = None
+    telegram_webhook_secret: str | None = None
+
+    # Twilio phone line, at /voice/incoming. Checks that a call is from Twilio.
+    twilio_auth_token: str | None = None
+
     @property
     def whatsapp_calling(self) -> bool:
         """True only when WHATSAPP_CALLING_ENABLED is "true" or "1", any case."""

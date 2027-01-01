@@ -34,6 +34,8 @@ _languages: dict[int, str] = {}
 # The district each chat last named, so "and wheat?" after "paddy in Cuttack" still means Cuttack.
 _places: dict[int, District] = {}
 _MAX_PLACES = 500
+# "price" or "sell" when the chat last asked that, so "and wheat?" asks it about wheat.
+_topics: dict[int, str] = {}
 _GREETINGS = {
     "hi", "hii", "hello", "hey", "namaste", "namaskar", "thanks", "thank you", "thankyou",
     "dhanyavad", "shukriya", "ok", "okay", "नमस्ते", "नमस्कार", "धन्यवाद", "शुक्रिया",
@@ -180,8 +182,18 @@ async def _question(
     if len(_places) >= _MAX_PLACES and chat_id not in _places:
         _places.pop(next(iter(_places)))
     _places[chat_id] = place
+    intent = agent.detect_intent(question)
+    asked = question
+    if intent is None and agent.detect_crops(question) and chat_id in _topics:
+        asked = f"{question} {_topics[chat_id]}"
+    if intent in ("price", "sell"):
+        if len(_topics) >= _MAX_PLACES and chat_id not in _topics:
+            _topics.pop(next(iter(_topics)))
+        _topics[chat_id] = intent
+    elif intent is not None:
+        _topics.pop(chat_id, None)
     try:
-        reply = (await agent.answer(question, language=language, district=place, db=db)).text
+        reply = (await agent.answer(asked, language=language, district=place, db=db)).text
     except Exception as exc:
         logger.warning("telegram message not answered: %s", describe_error(exc))
         await telegram.send_text(chat_id, _FAILED[language])

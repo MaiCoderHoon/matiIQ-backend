@@ -62,7 +62,13 @@ _WELCOME = {
         "ପ୍ରଶ୍ନ ଲେଖନ୍ତୁ କିମ୍ବା ଭଏସ୍ ନୋଟ୍ ପଠାନ୍ତୁ।"
     ),
 }
-_CHOICES = "/language en - English\n/language hi - हिन्दी\n/language or - ଓଡ଼ିଆ"
+# Each is one word, so a tap in Telegram sends all of it.
+_CHOICES = "/en - English\n/hi - हिन्दी\n/or - ଓଡ଼ିଆ"
+# What a person may type to pick a language. "hi" alone is a greeting.
+_LANGUAGE_WORDS = {
+    "en": "en", "english": "en", "hindi": "hi", "हिन्दी": "hi", "हिंदी": "hi",
+    "or": "or", "odia": "or", "oriya": "or", "ଓଡ଼ିଆ": "or", "ଓଡ଼ିଆ": "or",
+}
 _LANGUAGE_SET = {
     "en": "I will answer in English.",
     "hi": "मैं हिन्दी में जवाब दूंगा।",
@@ -112,8 +118,10 @@ async def _command(chat_id: int, text: str, db: Database | None) -> None:
     """/language sets the language. Any other command gets the welcome."""
     command, _, argument = text.partition(" ")
     # In a group Telegram writes "/language@name_of_the_bot".
-    if command.partition("@")[0].lower() == "/language":
-        language = argument.strip().lower()
+    name = command.partition("@")[0].lower().removeprefix("/")
+    if name == "language" or name in _LANGUAGE_SET:
+        language = argument.strip().lower() if name == "language" else name
+        language = _LANGUAGE_WORDS.get(language, language)
         if language not in _LANGUAGE_SET:
             await telegram.send_text(chat_id, _CHOICES)
             return
@@ -211,6 +219,9 @@ async def _handle(message: dict[str, Any], db: Database | None) -> None:
     chat_id = message["chat"]["id"]
     text, voice = message.get("text"), message.get("voice")
     try:
+        word = (text or "").strip().lower()
+        if word in _LANGUAGE_WORDS:
+            text = f"/{_LANGUAGE_WORDS[word]}"
         if text and text.startswith("/"):
             await _command(chat_id, text, db)
         else:

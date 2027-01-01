@@ -178,6 +178,41 @@ def _by_id() -> dict[str, District]:
     return {d.id: d for d in all_districts()}
 
 
+# Odisha's districts as written in Odia.
+_ODIA_NAMES = {
+    "Angul": "ଅନୁଗୋଳ",
+    "Balangir": "ବଲାଙ୍ଗୀର",
+    "Balasore": "ବାଲେଶ୍ୱର",
+    "Bargarh": "ବରଗଡ଼",
+    "Bhadrak": "ଭଦ୍ରକ",
+    "Boudh": "ବୌଦ୍ଧ",
+    "Cuttack": "କଟକ",
+    "Deogarh": "ଦେବଗଡ଼",
+    "Dhenkanal": "ଢେଙ୍କାନାଳ",
+    "Gajapati": "ଗଜପତି",
+    "Ganjam": "ଗଞ୍ଜାମ",
+    "Jagatsinghpur": "ଜଗତସିଂହପୁର",
+    "Jajpur": "ଯାଜପୁର",
+    "Jharsuguda": "ଝାରସୁଗୁଡ଼ା",
+    "Kalahandi": "କଳାହାଣ୍ଡି",
+    "Kandhamal": "କନ୍ଧମାଳ",
+    "Kendrapara": "କେନ୍ଦ୍ରାପଡ଼ା",
+    "Kendujhar": "କେନ୍ଦୁଝର",
+    "Khordha": "ଖୋର୍ଦ୍ଧା",
+    "Koraput": "କୋରାପୁଟ",
+    "Malkangiri": "ମାଲକାନଗିରି",
+    "Mayurbhanj": "ମୟୂରଭଞ୍ଜ",
+    "Nabarangapur": "ନବରଙ୍ଗପୁର",
+    "Nayagarh": "ନୟାଗଡ଼",
+    "Nuapada": "ନୂଆପଡ଼ା",
+    "Puri": "ପୁରୀ",
+    "Rayagada": "ରାୟଗଡ଼ା",
+    "Sambalpur": "ସମ୍ବଲପୁର",
+    "Subarnapur": "ସୁବର୍ଣ୍ଣପୁର",
+    "Sundargarh": "ସୁନ୍ଦରଗଡ଼",
+}
+
+
 def place_in_text(text: str) -> District | None:
     """The district a question names, such as "paddy price in Bareilly". The
     longest name wins, so "Sambalpur" beats a shorter name inside it. None when
@@ -192,6 +227,10 @@ def place_in_text(text: str) -> District | None:
         hindi = district.names.get("hindi", "")
         if hindi and hindi in text and district.state and len(hindi) > best_len:
             best, best_len = district, len(hindi)
+    for district in all_districts():
+        odia = _ODIA_NAMES.get(district.names["english"], "")
+        if odia and odia in text and district.state == HOME_STATE and len(odia) > best_len:
+            best, best_len = district, len(odia)
     names = [(d, _plain(d.names["english"])) for d in all_districts()]
     names += [(find_district(alias), _plain(alias)) for alias in _DISTRICT_ALIASES]
     for district, name in names:

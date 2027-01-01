@@ -125,6 +125,8 @@ def answered(monkeypatch):
         ("paddy price?", ("Cuttack", "Odisha")),
         ("paddy price in Nashik", ("Nashik", "Maharashtra")),
         ("पटना में गेहूं का भाव", ("Patna", "Bihar")),
+        ("பாட்னா தக்காளி விலை", ("Patna", "Bihar")),
+        ("ਪਟਨਾ ਟਮਾਟਰ ਭਾਅ", ("Patna", "Bihar")),
     ],
 )
 def test_the_app_chat_answers_for_the_place_named(

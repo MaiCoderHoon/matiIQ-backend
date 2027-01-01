@@ -5,7 +5,8 @@ import pytest
 
 from config import settings
 from scripts import import_prices
-from scripts.import_prices import to_price_rows
+from app.memory_db import InMemoryDb
+from scripts.import_prices import drop_basmati, to_price_rows
 
 
 def _record(**changes):
@@ -34,6 +35,60 @@ def test_a_record_becomes_a_price() -> None:
             "price_per_quintal": 2369,
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "basmati", [{"commodity": "Paddy(Basmati)"}, {"variety": "Basmati 1509"}]
+)
+def test_basmati_is_not_counted_as_paddy(basmati) -> None:
+    rows = to_price_rows([_record(), _record(modal_price=4800, **basmati)])
+    assert [r["price_per_quintal"] for r in rows] == [2369]
+    assert to_price_rows([_record(**basmati)]) == []
+
+
+def test_prices_stored_with_basmati_in_them_are_put_right() -> None:
+    def line(market, commodity, price, day="2026-12-31"):
+        return {
+            "state": "Uttar Pradesh", "district": "Bareilly", "market": market,
+            "commodity": commodity, "variety": "Other", "arrival_date": day, "modal_price": price,
+        }
+
+    def stored(mandi, price, crop="paddy", day="2026-12-31"):
+        return {
+            "crop": crop, "mandi": f"{mandi}, Uttar Pradesh",
+            "district": "bareilly, uttar pradesh", "date": day, "price_per_quintal": price,
+        }
+
+    class Db(InMemoryDb):
+        async def prune(self, table, params):
+            await self.delete(table, params)
+
+        async def select(self, table, params=None):
+            rows = await super().select(table, {k: v for k, v in params.items() if k != "offset"})
+            return rows if params["offset"] == "0" else []
+
+    db = Db(
+        {
+            "live_prices": [
+                line("Bareilly APMC", "Paddy(Common)", 2365),
+                line("Bareilly APMC", "Paddy(Basmati)", 3718),
+                line("Aligarh APMC, Uttar Pradesh", "Paddy(Basmati)", 4792),
+            ],
+            "crop_prices": [
+                stored("Bareilly", 3041.5),
+                stored("Aligarh", 4792),
+                stored("Aligarh", 2600, crop="wheat"),
+                stored("Aligarh", 2400, day="2026-12-20"),
+            ],
+        }
+    )
+    assert asyncio.run(drop_basmati(db)) == 1
+    left = {(r["mandi"].split(",")[0], r["crop"], r["date"]): r["price_per_quintal"] for r in db.tables["crop_prices"]}
+    assert left == {
+        ("Bareilly", "paddy", "2026-12-31"): 2365,
+        ("Aligarh", "wheat", "2026-12-31"): 2600,
+        ("Aligarh", "paddy", "2026-12-20"): 2400,
+    }
 
 
 def test_varieties_of_one_crop_become_one_price() -> None:

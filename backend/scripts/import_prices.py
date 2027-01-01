@@ -45,7 +45,8 @@ KEEP_LIVE_DAYS = 5
 KEEP_PRICES_DAYS = 130
 
 # How each crop's commodity name starts, in lower case. "Paddy(Common)" and
-# "Paddy(Dhan)(Basmati)" are both paddy.
+# "Paddy(Dhan)(Common)" are both paddy. Basmati is not: it sells for about twice
+# as much, so its price would mislead a farmer with common paddy.
 _COMMODITIES = {crop.value: crop for crop in Crop}
 # Other goods whose names start the same way, like "Wheat Atta" and "Onion Green".
 _NOT_THE_CROP = ("atta", "flour", "seed", "straw", "green")
@@ -64,7 +65,13 @@ def _mandi(market: str) -> str:
     return name[: -len(" apmc")].strip() if name.lower().endswith(" apmc") else name
 
 
-def to_price_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _is_basmati(record: dict[str, Any]) -> bool:
+    return "basmati" in f"{record.get('commodity')} {record.get('variety')}".lower()
+
+
+def to_price_rows(
+    records: list[dict[str, Any]], *, with_basmati: bool = False
+) -> list[dict[str, Any]]:
     """The rows for crop_prices. The table has no state, so outside Odisha the
     mandi and district carry it: "Rampur, Himachal Pradesh". A mandi lists each variety of a crop on its
     own line, so the middle price of them is used. Lines that cannot be read
@@ -74,7 +81,7 @@ def to_price_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
         try:
             crop = _crop(str(record["commodity"]))
             state = find_state(str(record["state"]))
-            if crop is None or state is None:
+            if crop is None or state is None or (_is_basmati(record) and not with_basmati):
                 continue
             district = str(record["district"]).strip()
             place = match_district(district, state)
@@ -163,6 +170,50 @@ async def save(
         await db.upsert(table, rows[start : start + CHUNK], on_conflict=on_conflict)
 
 
+async def drop_basmati(db: Any) -> int:
+    """Put right the paddy prices that an earlier import worked out with Basmati
+    in them, as far back as live_prices goes. Returns how many were deleted for
+    having nothing but Basmati behind them."""
+    lines: list[dict[str, Any]] = []
+    while True:
+        page = await db.select(
+            "live_prices",
+            {
+                "commodity": "ilike.paddy*",
+                "order": "arrival_date,market,commodity,variety",
+                "limit": str(PAGE),
+                "offset": str(len(lines)),
+            },
+        )
+        lines += page
+        if not page:
+            break
+    records = [
+        {
+            **line,
+            # live_prices adds the state to a market name that two states share.
+            "market": str(line["market"]).removesuffix(f", {line['state']}"),
+            "arrival_date": "/".join(reversed(str(line["arrival_date"]).split("-"))),
+        }
+        for line in lines
+    ]
+    right = to_price_rows(records)
+    known = {(row["mandi"], row["date"]) for row in right}
+    wrong: dict[str, list[str]] = {}
+    for row in to_price_rows(records, with_basmati=True):
+        if (row["mandi"], row["date"]) not in known:
+            wrong.setdefault(row["date"], []).append(row["mandi"])
+    for day, mandis in wrong.items():
+        for start in range(0, len(mandis), 40):
+            names = ",".join(f'"{name}"' for name in mandis[start : start + 40])
+            await db.prune(
+                "crop_prices",
+                {"crop": "eq.paddy", "date": f"eq.{day}", "mandi": f"in.({names})"},
+            )
+    await save(db, "crop_prices", right, "crop,mandi,date")
+    return sum(map(len, wrong.values()))
+
+
 async def main() -> int:
     missing = [
         name
@@ -184,6 +235,8 @@ async def main() -> int:
             print(f"Nothing matched. Columns: {sorted(records[0])}")
         await save(db, "crop_prices", rows, "crop,mandi,date")
         await save(db, "live_prices", live, "market,commodity,variety,arrival_date")
+
+    print(f"{await drop_basmati(db)} Basmati prices removed from paddy")
 
     def before(days: int) -> str:
         return f"lt.{(date.today() - timedelta(days=days)).isoformat()}"

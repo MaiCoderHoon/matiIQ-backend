@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.db import Database, get_optional_db
 from app.districts import find_district
-from app.services import agent
+from app.services import agent, places
 from app.services.llm import describe_error, gemini_speech, transcribe_audio
 from app.services.market import Crop
 from app.uploads import read_upload
@@ -48,12 +48,18 @@ async def _answer(
     state: str | None,
     db: Database | None,
 ) -> agent.AgentReply:
-    return await agent.answer(
-        text,
-        language=language or agent.detect_language(text),
-        district=find_district(district, state),
-        db=db,
-    )
+    """Answer for the place the question names, or else the farmer's own."""
+    language = language or agent.detect_language(text)
+    own = find_district(district, state)
+    found = await places.locate(text)
+    place = found.district if found.named else own
+    if place is None:
+        # Of two places with one name, the farmer means the one in their own state.
+        place = next((d for d in found.options if d.state == own.state), None)
+    if place is None:
+        spoken = language if language in places.ASK_PLACE else "en"
+        return agent.AgentReply(places.ask(found, spoken), spoken, "rules")
+    return await agent.answer(text, language=language, district=place, db=db)
 
 
 @router.post("/text", response_model=ChatOut)

@@ -22,7 +22,7 @@ uvicorn app.main:app --reload
 Open <http://127.0.0.1:8000/docs> to try every endpoint.
 
 `DEMO_DATA=real` does the same with the **real** Agmarknet prices in `data/`.
-Pools, soil and schemes stay samples. Tomato and onion have recent prices; for a
+Pools and soil stay samples. Tomato and onion have recent prices; for a
 crop whose last price is over 30 days old, chat says it has none. For paddy it
 gives the government's rate instead, from `_SUPPORT` in `app/services/market.py`:
 **update that every season**.
@@ -49,7 +49,7 @@ own address instead.
 | `POST /pools` | Start a pool: `{"crop": "paddy", "quantityKg": 200}` | database |
 | `GET /soil/profile?district=` | Soil of `bargarh`, `sambalpur` or `koraput` | database |
 | `GET /soil/advice?district=&season=` | Crops that suit the soil, the season and the forecast | database |
-| `GET /schemes?state=` | Government schemes and who can get them | database |
+| `GET /schemes?state=` | Government schemes and who can get them | `app/scheme_catalogue.json` |
 | `GET /weather?district=` | Weather now and for 7 days (or `?lat=&lon=`) | |
 | `GET /weather/alerts?district=` | Rain and heat warnings only | |
 | `GET /alerts?district=` | Rain, heat and price warnings in English and Hindi | |

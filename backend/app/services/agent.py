@@ -21,7 +21,7 @@ from typing import Any
 
 from app.db import Database
 from app.districts import District
-from app.scheme_catalogue import with_catalogue
+from app.scheme_catalogue import schemes_for
 from app.services.crops import CROP_NAMES, SEASON_NAMES, CropAdvice, advise_crops
 from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
@@ -252,14 +252,7 @@ async def _gather_facts(
         if db is not None and intent in (None, "soil")
         else nothing()
     )
-    schemes_job = (
-        attempt("schemes", db.select("schemes", {"order": "name.asc"}))
-        if db is not None and intent in (None, "schemes")
-        else nothing()
-    )
-    weather, soil, schemes, *markets = await asyncio.gather(
-        weather_job, soil_job, schemes_job, *market_jobs
-    )
+    weather, soil, *markets = await asyncio.gather(weather_job, soil_job, *market_jobs)
     return Facts(
         district=district,
         # An old price is worse than none: a farmer would take it as today's.
@@ -267,11 +260,7 @@ async def _gather_facts(
         weather=weather,
         soil=soil[0] if soil else None,
         # A state's own schemes are only for the people who live there.
-        schemes=[
-            s
-            for s in with_catalogue(schemes or [])
-            if s.get("state") in (None, "", "all", district.state.lower())
-        ],
+        schemes=schemes_for(district.state) if intent in (None, "schemes") else [],
         support=support_price(Crop.paddy, date.today(), district.state)
         if wants_market and (not crops or Crop.paddy in crops)
         else None,

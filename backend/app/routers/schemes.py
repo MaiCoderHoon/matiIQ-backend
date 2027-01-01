@@ -4,8 +4,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from app.db import Database, get_db
+from app.scheme_catalogue import with_catalogue
 
 router = APIRouter(tags=["schemes"])
+
+
+class SchemeText(BaseModel):
+    name: str
+    benefit: str
+    about: str
+    apply: str
 
 
 class SchemeOut(BaseModel):
@@ -22,6 +30,10 @@ class SchemeOut(BaseModel):
     # None means no land limit.
     maxLandHectares: float | None = None
     url: str | None = None
+    # By the app's language code (en, hi, bn, mr, or, te).
+    texts: dict[str, SchemeText] = {}
+    # The day the words were last checked against the government's pages.
+    checked: str | None = None
 
 
 @router.get("/schemes", response_model=list[SchemeOut])
@@ -51,6 +63,8 @@ async def list_schemes(
             crops=row.get("crops") or [],
             maxLandHectares=row.get("max_land_hectares"),
             url=row.get("url"),
+            texts=row.get("texts") or {},
+            checked=row.get("checked"),
         )
-        for row in rows
+        for row in with_catalogue(rows)
     ]

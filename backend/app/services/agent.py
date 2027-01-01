@@ -21,6 +21,7 @@ from typing import Any
 
 from app.db import Database
 from app.districts import District
+from app.scheme_catalogue import with_catalogue
 from app.services.crops import CROP_NAMES, SEASON_NAMES, CropAdvice, advise_crops
 from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
@@ -268,7 +269,7 @@ async def _gather_facts(
         # A state's own schemes are only for the people who live there.
         schemes=[
             s
-            for s in schemes or []
+            for s in with_catalogue(schemes or [])
             if s.get("state") in (None, "", "all", district.state.lower())
         ],
         support=support_price(Crop.paddy, date.today(), district.state)

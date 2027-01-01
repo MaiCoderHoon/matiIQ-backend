@@ -102,3 +102,28 @@ def test_weather_by_district_names_the_place(monkeypatch) -> None:
     assert client.get("/weather?lat=1&lon=2").json()["names"] is None
     assert asked == [(18.8135, 82.7123), (21.3347, 83.6194), (1.0, 2.0)]
     assert client.get("/weather?lat=1").status_code == 422
+
+
+def test_schemes_carry_their_words_in_every_language(demo_db) -> None:
+    app.dependency_overrides[get_db] = lambda: demo_db
+    for scheme in TestClient(app).get("/schemes").json():
+        assert set(scheme["texts"]) == {"en", "hi", "bn", "mr", "or", "te"}
+        assert scheme["name"] == scheme["texts"]["en"]["name"]
+        assert scheme["checked"]
+
+
+def test_an_old_database_row_cannot_show_a_replaced_scheme() -> None:
+    old = {
+        "id": "s-1",
+        "code": "kalia",
+        "name": "KALIA (Odisha)",
+        "description": "Old",
+        "benefit": "Old",
+        "eligibility": "Old",
+        "state": "odisha",
+        "url": "https://kalia.odisha.gov.in",
+    }
+    app.dependency_overrides[get_db] = lambda: FakeSupabaseClient({"schemes": [old]})
+    [scheme] = TestClient(app).get("/schemes").json()
+    assert scheme["name"] == "CM-KISAN (Odisha)"
+    assert scheme["url"] == "https://cmkisan.odisha.gov.in"

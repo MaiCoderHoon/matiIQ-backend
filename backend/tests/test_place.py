@@ -13,3 +13,4 @@ def test_a_hindi_place_name_is_found() -> None:
 def test_a_question_with_no_place_finds_none() -> None:
     assert place_in_text("paddy price?") is None
     assert place_in_text("   ") is None
+

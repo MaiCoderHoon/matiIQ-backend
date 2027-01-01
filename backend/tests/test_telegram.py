@@ -74,6 +74,8 @@ def api(monkeypatch) -> FakeTelegram:
 
 @pytest.fixture(autouse=True)
 def fresh_bot(monkeypatch) -> None:
+    monkeypatch.setattr(telegram_router, "_places", {})
+    monkeypatch.setattr(telegram_router, "_topics", {})
     monkeypatch.setattr(settings, "telegram_bot_token", TOKEN)
     monkeypatch.setattr(settings, "telegram_webhook_secret", SECRET)
     monkeypatch.setattr(telegram_router.chat_limiter, "max_requests", 6)
@@ -395,3 +397,25 @@ def test_the_script_stops_on_bad_settings(api, monkeypatch, args, secret) -> Non
     monkeypatch.setattr(settings, "telegram_webhook_secret", secret)
     assert asyncio.run(set_telegram_webhook.main(args)) == 1
     assert api.calls == []
+
+
+def test_a_chat_keeps_its_place_for_a_follow_up(client, api, monkeypatch) -> None:
+    places, texts = [], []
+
+    async def answer(text, *, district, **kwargs):
+        texts.append(text)
+        places.append(district.names["english"])
+        return agent.AgentReply(text="ok", language="en", provider="rules")
+
+    monkeypatch.setattr(agent, "answer", answer)
+    _post(client, _update(text="paddy price in Cuttack"))
+    _post(client, _update(text="and wheat?"))
+    assert places == ["Cuttack", "Cuttack"]
+    assert texts[1] == "and wheat? price"
+    assert agent.detect_intent(texts[1]) == "price"
+
+
+def test_a_greeting_gets_a_friendly_reply(client, api, asked) -> None:
+    _post(client, _update(text="hello!"))
+    assert asked == []
+    assert api.texts == [telegram_router._SMALL_TALK["en"]]

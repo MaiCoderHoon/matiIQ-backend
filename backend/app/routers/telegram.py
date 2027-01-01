@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 
 from app.db import Database, get_optional_db
-from app.districts import find_district, place_in_text
+from app.districts import District, find_district, place_in_text
 from app.rate_limit import RateLimiter
 from app.routers.whatsapp import MAX_QUESTION_CHARS, SeenMessages
 from app.services import agent, telegram
@@ -31,6 +31,21 @@ chat_limiter = RateLimiter(max_requests=settings.ai_rate_limit_per_minute)
 # The language each chat chose. Also kept in the database, when there is one,
 # because a free server restarts often.
 _languages: dict[int, str] = {}
+# The district each chat last named, so "and wheat?" after "paddy in Cuttack" still means Cuttack.
+_places: dict[int, District] = {}
+_MAX_PLACES = 500
+# "price" or "sell" when the chat last asked that, so "and wheat?" asks it about wheat.
+_topics: dict[int, str] = {}
+_GREETINGS = {
+    "hi", "hii", "hello", "hey", "namaste", "namaskar", "thanks", "thank you", "thankyou",
+    "dhanyavad", "shukriya", "ok", "okay", "नमस्ते", "नमस्कार", "धन्यवाद", "शुक्रिया",
+    "ନମସ୍କାର", "ଧନ୍ୟବାଦ",
+}
+_SMALL_TALK = {
+    "en": "Hello! Ask me about a crop price, the weather, soil or a government scheme, and name your district or town.",
+    "hi": "नमस्ते! फसल का भाव, मौसम, मिट्टी या सरकारी योजना पूछिए, और अपना जिला या शहर बताइए।",
+    "or": "ନମସ୍କାର! ଫସଲ ଦର, ପାଣିପାଗ, ମାଟି କିମ୍ବା ସରକାରୀ ଯୋଜନା ପଚାରନ୍ତୁ, ଆପଣଙ୍କ ଜିଲ୍ଲା କିମ୍ବା ସହର କୁହନ୍ତୁ।",
+}
 _MAX_LANGUAGES = 10_000
 
 _WELCOME = {
@@ -157,12 +172,28 @@ async def _question(
         language = chosen or agent.detect_language(text)
     question = text[:MAX_QUESTION_CHARS]
     # The bot has no location, so the place must come from the question itself.
-    place = place_in_text(question)
+    if question.strip().lower().rstrip("!.?") in _GREETINGS:
+        await telegram.send_text(chat_id, _SMALL_TALK[language])
+        return
+    place = place_in_text(question) or _places.get(chat_id)
     if place is None:
         await telegram.send_text(chat_id, _ASK_PLACE[language])
         return
+    if len(_places) >= _MAX_PLACES and chat_id not in _places:
+        _places.pop(next(iter(_places)))
+    _places[chat_id] = place
+    intent = agent.detect_intent(question)
+    asked = question
+    if intent is None and agent.detect_crops(question) and chat_id in _topics:
+        asked = f"{question} {_topics[chat_id]}"
+    if intent in ("price", "sell"):
+        if len(_topics) >= _MAX_PLACES and chat_id not in _topics:
+            _topics.pop(next(iter(_topics)))
+        _topics[chat_id] = intent
+    elif intent is not None:
+        _topics.pop(chat_id, None)
     try:
-        reply = (await agent.answer(question, language=language, district=place, db=db)).text
+        reply = (await agent.answer(asked, language=language, district=place, db=db)).text
     except Exception as exc:
         logger.warning("telegram message not answered: %s", describe_error(exc))
         await telegram.send_text(chat_id, _FAILED[language])

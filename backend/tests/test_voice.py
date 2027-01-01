@@ -1,4 +1,5 @@
 import asyncio
+import json
 import base64
 import hashlib
 import hmac
@@ -224,8 +225,11 @@ def test_slow_weather_leaves_time_for_the_model(monkeypatch, demo_db) -> None:
         await asyncio.sleep(30)
 
     async def model(question, system_prompt):
-        assert '"weather"' not in system_prompt.split("FACTS (JSON):")[1]
-        return LLMResponse("Ask your mandi.", "groq")
+        facts = json.loads(system_prompt.split("FACTS (JSON):")[1])
+        assert "weather" not in facts
+        market = facts["markets"][0]
+        price, mandi = market["price_rupees_per_quintal"], market["at_mandi"]["english"]
+        return LLMResponse(f"Wheat is ₹{price} at {mandi}.", "groq")
 
     monkeypatch.setattr(agent, "fetch_open_meteo", slow)
     monkeypatch.setattr(agent, "generate_reply", model)

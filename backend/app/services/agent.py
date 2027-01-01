@@ -144,7 +144,11 @@ Use ONLY the facts below. Rules:
   for less, and to ask their PACS about registration and their selling date.
 - "central_paddy_msp" is the central government's MSP for common paddy. Call it
   the MSP. Never say that the state is buying now or that it pays a bonus: tell
-  the farmer to ask the nearest procurement centre about both.
+  the farmer to ask the nearest procurement centre about both. If
+  "mandi_pays_less" is true, tell them to ask there before selling to the mandi.
+- A price is only for the mandi it is from. Name "at_mandi" with its price, and
+  write mandi names as they are in the facts. "best_mandis" can be far away: say
+  how many km, and never call one the nearest.
 - If "price_date" is before "today", say which day the price is from. Never call
   it today's price.
 - When asked what to grow, name only crops from "suggested_crops", and tell the
@@ -288,10 +292,16 @@ def _rain_mm(weather: dict[str, Any] | None) -> float | None:
     return round(sum(known), 1) if known else None
 
 
+def _below_msp(facts: Facts) -> bool:
+    paddy = next((m for m in facts.markets if m.crop is Crop.paddy), None)
+    return bool(facts.msp and paddy and paddy.history[-1] < facts.msp)
+
+
 def _verdict(market: CropMarket, facts: Facts) -> Verdict | None:
-    """The sell advice, or None for paddy while the government is buying: its
-    rate decides then, not how the mandi price compares with last month."""
-    if facts.support and market.crop is Crop.paddy:
+    """The sell advice, or None for paddy while the government is buying or when
+    the mandi pays less than the MSP: the government's rate decides then, not
+    how the mandi price compares with last month."""
+    if market.crop is Crop.paddy and (facts.support or _below_msp(facts)):
         return None
     return sell_verdict(market.history, market.historyDays)
 
@@ -313,6 +323,7 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
             "rupees_per_quintal": facts.msp,
             "state_bonus": "not known",
             "state_buying_now": "not known",
+            "mandi_pays_less": _below_msp(facts),
         }
     if facts.markets:
         result["markets"] = []
@@ -425,6 +436,12 @@ def is_grounded(reply: str, facts: dict[str, Any], language: str = "en") -> bool
             if float(n.replace(",", "")) not in allowed:
                 return False
     return True
+
+
+# The facts rank mandis by what is left after transport, so this is made up.
+_NEAREST_MANDI = re.compile(
+    r"(?:nearest|closest|best nearby) (?:mandi|market)|(?:निकटतम|नज़दीकी|नजदीकी) मंडी", re.IGNORECASE
+)
 
 
 def _says(reply: str, amount: int) -> bool:
@@ -549,15 +566,22 @@ def _support_sentence(support: SupportPrice, language: str) -> str:
     )
 
 
-def _msp_sentence(msp: int, language: str) -> str:
-    rate = _rupees(msp)
-    return {
+def _msp_sentence(facts: Facts, language: str) -> str:
+    rate = _rupees(facts.msp)
+    text = {
         "en": f"The central government's support price (MSP) for common paddy is {rate} per quintal this season. "
         "Your state may add a bonus. Ask the nearest procurement centre about that and whether it is buying now.",
         "hi": f"इस सीज़न साधारण धान का केंद्र सरकार का समर्थन मूल्य (MSP) {rate} प्रति क्विंटल है। "
         "आपका राज्य इस पर बोनस दे सकता है। बोनस और अभी खरीद चल रही है या नहीं, यह नज़दीकी खरीद केंद्र में पूछें।",
         "or": f"ଏହି ଋତୁରେ ସାଧାରଣ ଧାନର କେନ୍ଦ୍ର ସରକାରଙ୍କ ସହାୟକ ମୂଲ୍ୟ (MSP) କ୍ୱିଣ୍ଟାଲ ପ୍ରତି {rate}। "
         "ଆପଣଙ୍କ ରାଜ୍ୟ ଏହା ଉପରେ ବୋନସ୍ ଦେଇପାରେ। ବୋନସ୍ ଏବଂ ଏବେ କିଣାଯାଉଛି କି ନାହିଁ, ନିକଟସ୍ଥ କ୍ରୟ କେନ୍ଦ୍ରରେ ପଚାରନ୍ତୁ।",
+    }[language]
+    if not _below_msp(facts):
+        return text
+    return text + {
+        "en": " The mandi pays less than the MSP, so ask there before you sell.",
+        "hi": " मंडी का भाव MSP से कम है, इसलिए बेचने से पहले वहां ज़रूर पूछें।",
+        "or": " ମଣ୍ଡି ଦାମ MSP ଠାରୁ କମ ଅଛି, ତେଣୁ ବିକିବା ପୂର୍ବରୁ ସେଠାରେ ପଚାରନ୍ତୁ।",
     }[language]
 
 
@@ -656,7 +680,7 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
     if intent in ("price", "sell"):
         if not facts.markets and not facts.support:
             missing = _FIXED["no_prices"][language]
-            return f"{_msp_sentence(facts.msp, language)} {missing}" if facts.msp else missing
+            return f"{_msp_sentence(facts, language)} {missing}" if facts.msp else missing
         sentences = [_support_sentence(facts.support, language)] if facts.support else []
         for market in facts.markets:
             verdict = _verdict(market, facts)
@@ -667,7 +691,7 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
             wait = advise and verdict.action == "hold"
             sentences.append(_market_sentence(market, language, advised_to_wait=wait))
         if facts.msp:
-            sentences.append(_msp_sentence(facts.msp, language))
+            sentences.append(_msp_sentence(facts, language))
         rain = _rain_mm(facts.weather)
         if intent == "sell" and rain is not None and rain >= _RAIN_MATTERS_MM:
             sentences.append(_weather_sentence(facts, language))
@@ -764,11 +788,13 @@ async def answer(
     # replied "I do not have that information" to this, so a reply without
     # the rate is not used. In Odia it has said so about other crops too.
     must_say = None
+    mandi: dict[str, str] = {}
     if intent in ("price", "sell") and language in _RULE_LANGUAGES:
         if facts.support and crops == [Crop.paddy]:
             must_say = facts.support.rate
-        elif language == "or" and verdict_crop:
+        elif verdict_crop:
             must_say = facts.markets[0].history[-1]
+            mandi = facts.markets[0].referenceMandi.names
     try:
         async with asyncio.timeout_at(deadline):
             reply = await generate_reply(
@@ -780,11 +806,15 @@ async def answer(
                 ),
             )
         usable = must_say is None or _says(reply.text, must_say)
+        if mandi:
+            # Without its mandi a price reads as the one in the farmer's own town.
+            named = any(n and n.lower() in reply.text.lower() for n in mandi.values())
+            usable = usable and named and not _NEAREST_MANDI.search(reply.text)
         if usable and is_grounded(reply.text, prompt_facts, language):
             text = _spoken_dates(reply.text, language)
             wants_msp = facts.msp and intent in ("price", "sell") and language in _RULE_LANGUAGES
             if wants_msp and not _says(text, facts.msp):
-                text = f"{text} {_msp_sentence(facts.msp, language)}"
+                text = f"{text} {_msp_sentence(facts, language)}"
             return AgentReply(text, language, reply.provider, verdict_crop)
         logger.warning("agent: dropped a %s answer that was not in the facts", reply.provider)
     except LLMUnavailableError:

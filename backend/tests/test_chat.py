@@ -162,14 +162,28 @@ def test_made_up_prices_and_doses_are_replaced(client, monkeypatch, made_up) -> 
     [
         "Paddy is ₹2,090 per quintal at Bargarh, 42 km away.",
         "बरगढ़ में धान ₹2,090 प्रति क्विंटल है, ढुलाई के बाद ₹2,048 बचेंगे।",
-        "धान का भाव २०९० रुपये है।",
-        "The price is steady, so it is a good time to sell.",
+        "बरगढ़ मंडी में धान का भाव २०९० रुपये है।",
     ],
 )
 def test_answers_that_match_the_facts_are_kept(client, monkeypatch, grounded) -> None:
     _model(monkeypatch, groq=grounded)
     body = _ask(client, "What is the price of paddy?")
     assert (body["provider"], body["reply"]) == ("groq", grounded)
+
+
+@pytest.mark.parametrize(
+    "vague",
+    [
+        "I do not have that information.",
+        "Paddy is ₹2,090 per quintal.",
+        "Paddy is ₹2,090 at Bargarh. The nearest mandi is Bargarh.",
+    ],
+)
+def test_a_price_answer_without_its_price_or_mandi_is_replaced(client, monkeypatch, vague) -> None:
+    _model(monkeypatch, groq=vague)
+    body = _ask(client, "What is the price of paddy?")
+    assert body["provider"] == "rules"
+    assert "₹2,090" in body["reply"] and "Bargarh" in body["reply"]
 
 
 # Answers with no model at all ----------------------------------------------

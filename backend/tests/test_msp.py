@@ -1,12 +1,13 @@
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
 from app.districts import HOME_STATE, find_district
+from app.memory_db import InMemoryDb
 from app.services import agent
 from app.services.llm import LLMResponse
-from app.services.market import Crop, national_msp
+from app.services.market import Crop, CropMarket, Mandi, MandiQuote, national_msp
 
 DAY = date(2027, 1, 1)
 
@@ -57,3 +58,26 @@ def test_a_model_that_leaves_it_out_gets_it_added_once(monkeypatch, said, times)
     text = _answer("paddy price")
     assert text.startswith(said)
     assert text.count("2,441") == times
+
+
+@pytest.mark.parametrize("price, warns", [(2050, True), (2600, False)])
+def test_a_mandi_under_the_msp_is_not_advised(monkeypatch, price, warns) -> None:
+    days = [date.today() - timedelta(days=n) for n in range(9, -1, -1)]
+    mandi = Mandi(id="m", names={"english": "Muzaffarpur"}, distanceKm=102, transportCostPerKm=1)
+    market = CropMarket(
+        crop=Crop.paddy, referenceMandi=mandi, history=[price] * 10, historyDays=days,
+        asOf=days[-1], quotes=[MandiQuote(mandi=mandi, price=price)],
+    )
+
+    async def load(*args):
+        return market
+
+    monkeypatch.setattr(agent, "load_market", load)
+    place = find_district("Patna", "Bihar")
+    text = asyncio.run(
+        agent.answer("should I sell my paddy", language="en", district=place, db=InMemoryDb())
+    ).text
+    assert ("ask there before you sell" in text) is warns
+    assert "Muzaffarpur" in text
+    facts = agent.Facts(district=place, markets=[market], msp=2441)
+    assert (agent._verdict(market, facts) is None) is warns

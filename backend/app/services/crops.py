@@ -182,9 +182,16 @@ def _score(
     fits = [
         ("ph", *_range_fit(float(soil["ph"]), need.ph)),
         ("organicCarbon", *_range_fit(float(soil["organic_carbon_percent"]), need.carbon)),
-        ("nitrogen", *_range_fit(float(soil["nitrogen_kg_ha"]), need.nitrogen)),
-        ("phosphorus", *_range_fit(float(soil["phosphorus_kg_ha"]), need.phosphorus)),
-        ("potassium", *_range_fit(float(soil["potassium_kg_ha"]), need.potassium)),
+        # Scored only where measured, as the app does.
+        *(
+            (factor, *_range_fit(float(soil[key]), wanted))
+            for factor, key, wanted in (
+                ("nitrogen", "nitrogen_kg_ha", need.nitrogen),
+                ("phosphorus", "phosphorus_kg_ha", need.phosphorus),
+                ("potassium", "potassium_kg_ha", need.potassium),
+            )
+            if soil.get(key) is not None
+        ),
         ("texture", *_texture_fit(str(soil["texture"]), need.textures)),
     ]
     score = sum(fit for _, fit, _ in fits) / len(fits)
@@ -206,8 +213,7 @@ def advise_crops(
     season: Season | None = None,
     weather: dict[str, Any] | None = None,
 ) -> CropAdvice:
-    """The best crops for [soil], a soil_profiles row, in [season] or the
-    current one."""
+    """The best crops for [soil] in [season] or the current one."""
     current = season_on(today)
     season = season or current
     # This week's weather says nothing about another season.

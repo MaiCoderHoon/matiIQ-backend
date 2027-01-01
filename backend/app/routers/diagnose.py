@@ -4,9 +4,11 @@ import math
 from enum import Enum
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
+from app.district_data import kvk_for
+from app.districts import find_district
 from app.services.llm import describe_error, gemini_vision_json, groq_vision_json
 from app.uploads import read_upload
 
@@ -50,13 +52,6 @@ _TREATMENTS: dict[Disease, dict[str, Any]] = {
     Disease.riceBlast: {"product": "isoprothiolane40Ec", "mlPerLitre": 1.5},
 }
 
-# Landline from the public ICAR/TNAU KVK directory. Check it before real use.
-_KVK = {
-    "names": {"english": "KVK Bargarh", "hindi": "KVK बरगढ़"},
-    "phone": "06682-235238",
-    "distanceKm": 24,
-}
-
 _IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
@@ -76,10 +71,20 @@ class DiagnosisOut(BaseModel):
     confidence: float = Field(..., ge=0.0, le=1.0)
     # None when the API has no reviewed spray for the result.
     treatment: TreatmentOut | None
-    kvk: KvkOut
+    # None when the directory has no KVK for the district.
+    kvk: KvkOut | None
 
 
-def _build_diagnosis(raw: dict[str, Any]) -> DiagnosisOut:
+def _kvk(district: str | None, state: str | None) -> KvkOut | None:
+    """The KVK of the farmer's district. Bargarh's when nothing is given."""
+    found = kvk_for(find_district(district, state))
+    if not found:
+        return None
+    # The directory gives no distance, so 0 stands for not known.
+    return KvkOut(names={"english": found["name"]}, phone=found["phone"], distanceKm=0)
+
+
+def _build_diagnosis(raw: dict[str, Any], kvk: KvkOut | None) -> DiagnosisOut:
     """Only a disease we know, named with enough confidence, is passed on.
     Anything missing or odd in the model's answer becomes "unknown"."""
     try:
@@ -100,7 +105,7 @@ def _build_diagnosis(raw: dict[str, Any]) -> DiagnosisOut:
         disease=disease,
         confidence=confidence,
         treatment=TreatmentOut(**treatment) if treatment else None,
-        kvk=KvkOut(**_KVK),
+        kvk=kvk,
     )
 
 
@@ -117,13 +122,17 @@ async def diagnose_with_groq(image_bytes: bytes, mime_type: str) -> dict[str, An
 
 
 @router.post("/diagnose", response_model=DiagnosisOut)
-async def diagnose_crop(photo: UploadFile = File(...)) -> DiagnosisOut:
+async def diagnose_crop(
+    photo: UploadFile = File(...),
+    district: str | None = Query(default=None, description="The farmer's district, for its KVK"),
+    state: str | None = Query(default=None),
+) -> DiagnosisOut:
     """Diagnose a rice leaf photo using Gemini Flash with Groq as fallback."""
     image_bytes = await read_upload(photo, empty="the photo is empty")
     mime_type = photo.content_type if photo.content_type in _IMAGE_TYPES else "image/jpeg"
     for provider in (diagnose_with_gemini, diagnose_with_groq):
         try:
-            return _build_diagnosis(await provider(image_bytes, mime_type))
+            return _build_diagnosis(await provider(image_bytes, mime_type), _kvk(district, state))
         except Exception as exc:
             logger.warning("%s failed: %s", getattr(provider, "__name__", "provider"), describe_error(exc))
 

@@ -155,13 +155,13 @@ _SCHEMES: list[Row] = [
     },
     {
         "code": "kalia",
-        "name": "KALIA (Odisha)",
-        "description": "Helps small and marginal farmers in Odisha with farming costs.",
-        "benefit": "Cash help for seed, fertiliser and other farm costs.",
+        "name": "CM-KISAN (Odisha)",
+        "description": "An Odisha state scheme that replaced KALIA, for small and marginal farmers.",
+        "benefit": "₹4,000 a year, paid in two parts to your bank account.",
         "eligibility": "Small and marginal farmers in Odisha, up to 2 hectares.",
         "state": "odisha",
         "max_land_hectares": 2,
-        "url": "https://kalia.odisha.gov.in",
+        "url": "https://cmkisan.odisha.gov.in",
     },
     {
         "code": "oilseedsMission",

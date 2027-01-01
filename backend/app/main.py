@@ -6,6 +6,7 @@ from app.errors import add_error_handlers
 from app.rate_limit import RateLimiter, RateLimitMiddleware
 from app.routers import (
     alerts,
+    calendar,
     chat,
     diagnose,
     mandis,
@@ -66,7 +67,7 @@ app.add_exception_handler(pools.PoolJoinError, pools.pool_join_error_handler)
 add_error_handlers(app)
 app.include_router(router)
 for feature in (
-    mandis, pools, diagnose, soil, chat, weather, schemes, alerts, whatsapp, telegram,
-    voice,
+    mandis, pools, diagnose, soil, calendar, chat, weather, schemes, alerts, whatsapp,
+    telegram, voice,
 ):
     app.include_router(feature.router)

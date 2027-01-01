@@ -21,6 +21,7 @@ from typing import Any
 
 from app.db import Database
 from app.districts import District
+from app.scheme_catalogue import schemes_for
 from app.services.crops import CROP_NAMES, SEASON_NAMES, CropAdvice, advise_crops
 from app.services.llm import LLMUnavailableError, generate_reply
 from app.services.market import (
@@ -35,6 +36,7 @@ from app.services.market import (
     sell_verdict,
     support_price,
 )
+from app.services.soil import soil_for
 from app.services.weather import fetch_open_meteo
 
 logger = logging.getLogger(__name__)
@@ -249,33 +251,21 @@ async def _gather_facts(
         if district.located
         else nothing()
     )
+    # SoilGrids is slow, so it is asked only when the question is about soil.
     soil_job = (
-        attempt(
-            "soil", db.select("soil_profiles", {"district": f"eq.{district.id}", "limit": "1"})
-        )
+        attempt("soil", soil_for(db, district, fetch=intent == "soil"))
         if db is not None and intent in (None, "soil")
         else nothing()
     )
-    schemes_job = (
-        attempt("schemes", db.select("schemes", {"order": "name.asc"}))
-        if db is not None and intent in (None, "schemes")
-        else nothing()
-    )
-    weather, soil, schemes, *markets = await asyncio.gather(
-        weather_job, soil_job, schemes_job, *market_jobs
-    )
+    weather, soil, *markets = await asyncio.gather(weather_job, soil_job, *market_jobs)
     return Facts(
         district=district,
         # An old price is worse than none: a farmer would take it as today's.
         markets=[m for m in markets if m and is_current(m, date.today())],
         weather=weather,
-        soil=soil[0] if soil else None,
+        soil=soil,
         # A state's own schemes are only for the people who live there.
-        schemes=[
-            s
-            for s in schemes or []
-            if s.get("state") in (None, "", "all", district.state.lower())
-        ],
+        schemes=schemes_for(district.state) if intent in (None, "schemes") else [],
         support=support_price(Crop.paddy, date.today(), district.state)
         if wants_market and (not crops or Crop.paddy in crops)
         else None,
@@ -348,10 +338,7 @@ def facts_for_prompt(facts: Facts) -> dict[str, Any]:
     if facts.soil:
         result["soil"] = {
             k: facts.soil.get(k)
-            for k in (
-                "ph", "organic_carbon_percent", "texture",
-                "nitrogen_kg_ha", "phosphorus_kg_ha", "potassium_kg_ha",
-            )
+            for k in ("ph", "organic_carbon_percent", "texture")
         }
     if advice := facts.crops:
         result["suggested_crops"] = {

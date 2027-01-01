@@ -22,8 +22,8 @@ def _fake(monkeypatch, *, gemini=None, groq=None) -> None:
     monkeypatch.setattr(diagnose_router, "diagnose_with_groq", provider(groq))
 
 
-def _post(photo: bytes = b"fake-jpeg"):
-    return TestClient(app).post("/diagnose", files={"photo": ("leaf.jpg", photo, "image/jpeg")})
+def _post(photo: bytes = b"fake-jpeg", query: str = ""):
+    return TestClient(app).post(f"/diagnose{query}", files={"photo": ("leaf.jpg", photo, "image/jpeg")})
 
 
 def test_diagnose_empty_photo_returns_400() -> None:
@@ -44,7 +44,7 @@ def test_diagnose_uses_gemini_first(monkeypatch) -> None:
     assert body["disease"] == "riceBlast"
     assert body["confidence"] == 0.92
     assert body["treatment"] == SPRAY
-    assert body["kvk"]["phone"] == "06682-235238"
+    assert body["kvk"]["phone"] == "9437414979"
 
 
 def test_diagnose_falls_back_to_groq(monkeypatch) -> None:
@@ -103,4 +103,11 @@ def test_the_models_own_spray_and_phone_number_are_ignored(monkeypatch) -> None:
     )
     body = _post().json()
     assert body["treatment"] == SPRAY
-    assert body["kvk"]["phone"] == "06682-235238"
+    assert body["kvk"]["phone"] == "9437414979"
+
+
+def test_the_kvk_is_the_farmers_districts_own(monkeypatch) -> None:
+    _fake(monkeypatch, gemini={"disease": "riceBlast", "confidence": 0.92})
+    pune = _post(query="?district=Pune&state=Maharashtra").json()["kvk"]
+    assert pune["names"]["english"].startswith("KVK") and pune["phone"] != "9437414979"
+    assert _post(query="?district=Nowhere&state=Odisha").json()["kvk"] is None

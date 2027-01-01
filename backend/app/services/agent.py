@@ -220,14 +220,19 @@ def detect_language(text: str) -> str:
 
 
 async def _gather_facts(
-    question: str, intent: str | None, crops: list[Crop], district: District, db: Database | None
+    question: str,
+    intent: str | None,
+    crops: list[Crop],
+    district: District,
+    db: Database | None,
+    seconds: float | None = None,
 ) -> Facts:
-    """Read what the question needs. A source that fails is left out, so a
-    weather outage does not stop a price answer."""
+    """Read what the question needs. A source that fails, or takes longer than
+    [seconds], is left out, so a weather outage does not stop a price answer."""
 
     async def attempt(name: str, work: Any) -> Any:
         try:
-            return await work
+            return await asyncio.wait_for(work, seconds)
         except Exception as exc:
             logger.warning("agent: no %s: %s", name, type(exc).__name__)
             return None
@@ -701,12 +706,23 @@ def rule_answer(question: str, intent: str | None, facts: Facts, language: str) 
 
 
 async def answer(
-    question: str, *, language: str, district: District, db: Database | None
+    question: str,
+    *,
+    language: str,
+    district: District,
+    db: Database | None,
+    seconds: float | None = None,
 ) -> AgentReply:
-    """Answer [question] in [language], one of _LANGUAGES."""
+    """Answer [question] in [language], one of _LANGUAGES.
+
+    With [seconds] the answer comes within that time: half of it at most goes to
+    the facts, and a model that is not done by the end is not waited for."""
+    deadline = None if seconds is None else asyncio.get_running_loop().time() + seconds
     intent = detect_intent(question)
     crops = detect_crops(question)
-    facts = await _gather_facts(question, intent, crops, district, db)
+    facts = await _gather_facts(
+        question, intent, crops, district, db, seconds and seconds / 2
+    )
     prompt_facts = facts_for_prompt(facts)
     verdict_crop = (
         facts.markets[0].crop
@@ -724,14 +740,15 @@ async def answer(
         elif language == "or" and verdict_crop:
             must_say = facts.markets[0].history[-1]
     try:
-        reply = await generate_reply(
-            question,
-            system_prompt=_SYSTEM_PROMPT.format(
-                language=_LANGUAGES[language],
-                helpline=KISAN_CALL_CENTRE,
-                facts=json.dumps(prompt_facts, ensure_ascii=False),
-            ),
-        )
+        async with asyncio.timeout_at(deadline):
+            reply = await generate_reply(
+                question,
+                system_prompt=_SYSTEM_PROMPT.format(
+                    language=_LANGUAGES[language],
+                    helpline=KISAN_CALL_CENTRE,
+                    facts=json.dumps(prompt_facts, ensure_ascii=False),
+                ),
+            )
         usable = must_say is None or _says(reply.text, must_say)
         if usable and is_grounded(reply.text, prompt_facts, language):
             return AgentReply(
@@ -740,6 +757,8 @@ async def answer(
         logger.warning("agent: dropped a %s answer that was not in the facts", reply.provider)
     except LLMUnavailableError:
         pass
+    except TimeoutError:
+        logger.warning("agent: the model took too long")
     if language not in _RULE_LANGUAGES:
         language = "en"
     return AgentReply(

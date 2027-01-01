@@ -40,6 +40,9 @@ def _reset_app_state(monkeypatch):
         "whatsapp_app_secret",
         "whatsapp_access_token",
         "whatsapp_phone_number_id",
+        "telegram_bot_token",
+        "telegram_webhook_secret",
+        "twilio_auth_token",
     ):
         monkeypatch.setattr(settings, name, None)
     weather_service._cache.clear()

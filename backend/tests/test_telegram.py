@@ -419,3 +419,19 @@ def test_a_greeting_gets_a_friendly_reply(client, api, asked) -> None:
     _post(client, _update(text="hello!"))
     assert asked == []
     assert api.texts == [telegram_router._SMALL_TALK["en"]]
+
+
+@pytest.mark.parametrize(
+    "text, language",
+    [("or", "or"), ("Odia", "or"), ("ଓଡ଼ିଆ", "or"), ("/or", "or"), ("/hi", "hi"),
+     ("hindi", "hi"), ("English", "en"), ("/language odia", "or")],
+)
+def test_a_language_can_be_picked_in_one_word(client, api, asked, text, language) -> None:
+    _post(client, _update(text=text))
+    assert api.texts == [telegram_router._LANGUAGE_SET[language]]
+    assert asked == []
+
+
+def test_hi_is_still_a_greeting(client, api) -> None:
+    _post(client, _update(text="hi"))
+    assert api.texts == [telegram_router._SMALL_TALK["en"]]

@@ -144,8 +144,8 @@ Use ONLY the facts below. Rules:
   for less, and to ask their PACS about registration and their selling date.
 - "central_paddy_msp" is the central government's MSP for common paddy. Call it
   the MSP. Never say that the state is buying now or that it pays a bonus: tell
-  the farmer to ask the nearest procurement centre about both. If
-  "mandi_pays_less" is true, tell them to ask there before selling to the mandi.
+  the farmer to ask the nearest procurement centre about both, and to do so
+  before selling if "mandi_pays_less" is true. Always say the amount with this.
 - A price is only for the mandi it is from. Name "at_mandi" with its price, and
   write mandi names as they are in the facts. "best_mandis" can be far away: say
   how many km, and never call one the nearest.

@@ -4,6 +4,7 @@ The rules are the same as the app's (mandi_repository.dart), so the voice agent
 and the Sell Smart screen never disagree.
 """
 
+import re
 from datetime import date, timedelta
 from enum import Enum
 from statistics import median
@@ -18,6 +19,7 @@ from app.districts import (
     District,
     district_by_id,
     districts_near,
+    match_district,
     road_km,
 )
 
@@ -161,6 +163,8 @@ def _day(price_row: dict[str, Any]) -> date:
 # What it costs to carry a quintal one km, where we have not measured it. An
 # estimate, like the distances there.
 _TRANSPORT_PER_KM = 1.25
+# How far a small farmer would take a load.
+_FURTHEST_KM = 100
 # The usual way to a mandi in the farmer's own district, also an estimate.
 _OWN_DISTRICT_KM = 20
 _FRESH_DAYS = 10
@@ -264,9 +268,20 @@ async def _load_nearby(db: Database, crop: Crop, place: District) -> CropMarket 
             distanceKm=max(road_km(place, home), _OWN_DISTRICT_KM) if home else 0,
             transportCostPerKm=_TRANSPORT_PER_KM,
         )
-    # The nearest mandi that reports often, as its history has fewest gaps.
+    def is_main(name: str) -> bool:
+        """Whether the mandi is in the town the district is named after."""
+        if str(by_mandi[name][-1]["district"]) != place.id:
+            return False
+        town = re.sub(r"\bAPMC\b", "", name.partition(", ")[0]).strip()
+        return match_district(town, place.state) == place
+
+    # The nearest mandi that reports often, as its history has fewest gaps. All
+    # of a district's own mandis count as equally near, so its main one is first.
     reference = min(
-        by_mandi, key=lambda name: (len(by_mandi[name]) < 4, mandis[name].distanceKm, name)
+        by_mandi,
+        key=lambda name: (
+            len(by_mandi[name]) < 4, mandis[name].distanceKm, not is_main(name), name
+        ),
     )
     history = await db.select(
         "crop_prices",
@@ -288,6 +303,10 @@ async def _load_nearby(db: Database, crop: Crop, place: District) -> CropMarket 
     # farmer must not be sent far for a price that is probably a mistake.
     middle = median(q.price for q in quotes)
     quotes = [q for q in quotes if len(quotes) < 4 or q.price <= middle * _TOO_GOOD]
+    # A small farmer does not take a load across the state. Where even the
+    # nearest mandi is further than this, others as near as that one are kept.
+    furthest = max(_FURTHEST_KM, mandis[reference].distanceKm)
+    quotes = [q for q in quotes if q.mandi.distanceKm <= furthest]
     return CropMarket(
         crop=crop,
         referenceMandi=mandis[reference],

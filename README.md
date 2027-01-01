@@ -98,7 +98,7 @@ A farmer may act on what this says, so:
 
 1. Make a project on [Supabase](https://supabase.com).
 2. In its SQL editor run the files in `supabase/migrations/` in order, `0001` to
-   `0006`. Run `supabase/seed.sql` too if you want the sample data, and then
+   `0007`. Run `supabase/seed.sql` too if you want the sample data, and then
    `supabase/soilgrids.sql` for real soil pH, carbon and texture.
 3. In `backend/.env` set `SUPABASE_URL` and `SUPABASE_KEY`, and delete the
    `DEMO_DATA` line. Use the **service_role** (secret) key: every table is
@@ -119,6 +119,12 @@ that once the repository has the secrets `SUPABASE_URL`, `SUPABASE_KEY` and
 
 A mandi is ranked in the app only when it has a row in `mandis` with its
 distance and transport cost, because those decide where a farmer keeps the most.
+
+## Village names
+
+The village list in the app's profile comes from the government's Local
+Government Directory on data.gov.in. After migration `0007`, run the "load
+villages" action once, or `python -m scripts.load_villages`.
 
 ## Soil data
 

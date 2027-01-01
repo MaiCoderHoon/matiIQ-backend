@@ -14,6 +14,7 @@ from app.routers import (
     schemes,
     soil,
     telegram,
+    villages,
     voice,
     weather,
     whatsapp,
@@ -68,6 +69,6 @@ add_error_handlers(app)
 app.include_router(router)
 for feature in (
     mandis, pools, diagnose, soil, calendar, chat, weather, schemes, alerts, whatsapp,
-    telegram, voice,
+    telegram, voice, villages,
 ):
     app.include_router(feature.router)

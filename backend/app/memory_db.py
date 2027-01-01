@@ -43,7 +43,7 @@ class InMemoryDb:
     def _filter(self, table: str, params: dict[str, str]) -> list[Row]:
         rows = self.tables.setdefault(table, [])
         for key, value in params.items():
-            if key in {"order", "limit", "select"}:
+            if key in {"order", "limit", "offset", "select"}:
                 continue
             if key == "or":
                 clauses = [c.split(".", 1) for c in value.strip("()").split(",")]
@@ -58,6 +58,7 @@ class InMemoryDb:
         if "order" in params:
             column, _, direction = params["order"].partition(".")
             rows.sort(key=lambda r: str(r.get(column, "")), reverse=direction == "desc")
+        rows = rows[int(params.get("offset", 0)) :]
         if "limit" in params:
             rows = rows[: int(params["limit"])]
         return deepcopy(rows)
